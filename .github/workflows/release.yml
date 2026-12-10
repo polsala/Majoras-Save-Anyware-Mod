@@ -1,0 +1,94 @@
+# SPDX-FileCopyrightText: 2026 PSala
+# SPDX-License-Identifier: GPL-3.0-only
+
+name: Release Save Anywhere
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: save-anywhere-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' && github.repository == 'polsala/Majoras-Save-Anyware-Mod' && !github.event.repository.fork
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      commit: ${{ steps.prepare.outputs.commit }}
+      tag: ${{ steps.prepare.outputs.tag }}
+    steps:
+      - &checkout
+        name: Fetch current main and release tags
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          set +x
+          case "$GITHUB_SHA" in
+            (*[!0-9a-f]*|'') exit 1 ;;
+          esac
+          case "${#GITHUB_SHA}" in
+            (40) object_format=sha1 ;;
+            (64) object_format=sha256 ;;
+            (*) exit 1 ;;
+          esac
+          git init --object-format="$object_format" .
+          remote="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')
+          SA_GIT_AUTH="Authorization: Basic $auth" GIT_TERMINAL_PROMPT=0 \
+            git --config-env="http.$remote.extraheader=SA_GIT_AUTH" \
+            fetch --tags "$remote" refs/heads/main:refs/remotes/origin/main
+          unset auth GH_TOKEN
+          test "$(git cat-file -t refs/remotes/origin/main)" = commit
+          if [[ -n ${SA_RELEASE_COMMIT:-} ]] && [[ $(git rev-parse refs/remotes/origin/main) != "$SA_RELEASE_COMMIT" ]]; then
+            echo 'main changed after preparation. Dispatch a new release run from main.' >&2
+            exit 1
+          fi
+          git checkout --detach refs/remotes/origin/main
+      - name: Validate version and prepare release commit
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SA_REQUESTED_VERSION: ${{ inputs.version }}
+        run: python3 scripts/release.py prepare
+
+  build:
+    needs: prepare
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build.yml
+    with:
+      build_sha: ${{ needs.prepare.outputs.commit }}
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      SA_RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id || '0' }}
+          merge-multiple: true
+          path: candidate
+      - name: Verify the candidate and publish its release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SA_REQUESTED_VERSION: ${{ needs.prepare.outputs.tag }}
+          SA_WINDOWS_ARCHIVE_SHA256: ${{ needs.build.outputs.windows_archive_sha256 }}
+        run: python3 scripts/release.py publish candidate

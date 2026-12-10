@@ -1,6 +1,6 @@
 # Compatibility and restoration scope
 
-Save Anywhere 1.0.0 targets Zelda64Recomp 1.2.2 with Majora's Mask North American US revision 1. Its guest interface matches the game's 32-bit big-endian layout, and the matching sidecar uses the x86-64 native ABI.
+Save Anywhere targets Zelda64Recomp 1.2.2 with Majora's Mask North American US revision 1. Its guest interface matches the game's 32-bit big-endian layout, and the matching sidecar uses the x86-64 native ABI.
 
 ## Platforms
 

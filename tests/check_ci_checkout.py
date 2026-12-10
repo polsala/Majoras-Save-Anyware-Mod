@@ -14,12 +14,29 @@ from urllib.parse import urlsplit
 import yaml
 
 workflow = yaml.load(Path('.github/workflows/build.yml').read_text(), Loader=yaml.BaseLoader)
-assert set(workflow['on']) == {'push', 'pull_request', 'workflow_dispatch'}
+assert set(workflow['on']) == {'push', 'pull_request', 'workflow_dispatch', 'workflow_call'}
 assert workflow['permissions'] == {'contents': 'read'}
+assert workflow['env']['SA_BUILD_SHA'] == '${{ inputs.build_sha || github.sha }}'
 jobs = [job['steps'][0] for job in workflow['jobs'].values()]
 assert all(job['env']['GITHUB_TOKEN'] == '${{ github.token }}' for job in jobs)
 assert jobs[0]['run'] == jobs[1]['run']
-assert subprocess.run(['bash', '-n'], input=jobs[0]['run'], text=True).returncode == 0
+assert any(step.get('env', {}).get('SA_RELEASE_COMMIT') == '${{ env.SA_BUILD_SHA }}'
+           for step in workflow['jobs']['linux']['steps'])
+assert 'git_commit -cne $env:SA_BUILD_SHA' in workflow['jobs']['windows-storage']['steps'][-1]['run']
+release = yaml.load(Path('.github/workflows/release.yml').read_text(), Loader=yaml.BaseLoader)
+assert list(release['on']) == ['workflow_dispatch']
+assert list(release['on']['workflow_dispatch']['inputs']) == ['version']
+assert release['jobs']['build']['with']['build_sha'] == '${{ needs.prepare.outputs.commit }}'
+assert release['jobs']['publish']['needs'] == ['prepare', 'build']
+assert release['jobs']['publish']['env']['SA_RELEASE_COMMIT'] == '${{ needs.prepare.outputs.commit }}'
+assert release['jobs']['publish']['steps'][1]['with']['artifact-ids'] == "${{ needs.build.outputs.artifact_id || '0' }}"
+release_checkout = release['jobs']['prepare']['steps'][0]['run']
+assert release_checkout == release['jobs']['publish']['steps'][0]['run']
+for workflow_file in (workflow, release):
+    for job in workflow_file['jobs'].values():
+        for step in job.get('steps', []):
+            if 'run' in step and step.get('shell', 'bash') == 'bash':
+                subprocess.run(['bash', '-n'], input=step['run'], text=True, check=True)
 credential = 'unit-test-fake-credential'
 header = 'Basic ' + base64.b64encode(f'x-access-token:{credential}'.encode()).decode()
 
@@ -60,15 +77,16 @@ with tempfile.TemporaryDirectory() as root:
             for fmt in ('sha1', 'sha256'):
                 folder = Path(root) / fmt
                 repo = folder / 'internal.git'
-                git('init', '--bare', f'--object-format={fmt}', str(repo))
+                git('init', '--bare', '--initial-branch=main', f'--object-format={fmt}', str(repo))
                 git('config', 'uploadpack.allowReachableSHA1InWant', 'true', cwd=repo)
                 src = folder / 'source'
                 git('init', f'--object-format={fmt}', str(src))
                 git('-c', 'user.email=test@example.com', '-c', 'user.name=Test', 'commit', '--allow-empty', '-m', 'Exact trigger', cwd=src)
                 sha = git('rev-parse', 'HEAD', cwd=src)
                 git('-c', 'user.email=test@example.com', '-c', 'user.name=Test', 'commit', '--allow-empty', '-m', 'Newer commit', cwd=src)
+                latest = git('rev-parse', 'HEAD', cwd=src)
                 git('push', str(repo), 'HEAD:refs/heads/main', f'{sha}:refs/pull/12/merge', cwd=src)
-                env = dict(os.environ, GITHUB_SHA=sha, GITHUB_TOKEN=credential,
+                env = dict(os.environ, GITHUB_SHA=latest, SA_BUILD_SHA=sha, GITHUB_TOKEN=credential,
                            GITHUB_SERVER_URL=f'http://127.0.0.1:{httpd.server_port}', GITHUB_REPOSITORY=f'{fmt}/internal')
                 clean = folder / 'checkout'
                 clean.mkdir()
@@ -80,7 +98,20 @@ with tempfile.TemporaryDirectory() as root:
                 bad = subprocess.run(['bash', '-c', jobs[1]['run']], env=dict(env,GITHUB_TOKEN='wrong'), cwd=clean,
                                      capture_output=True, text=True)
                 assert bad.returncode != 0 and credential not in bad.stderr+bad.stdout
-                print(fmt, 'authenticated exact detached checkout passed, invalid credentials rejected')
+
+                clean = folder / 'release'
+                clean.mkdir()
+                env = dict(env, GITHUB_SHA=sha, GH_TOKEN=credential, SA_RELEASE_COMMIT=latest)
+                good = subprocess.run(['bash', '-c', release_checkout], env=env, cwd=clean,
+                                      capture_output=True, text=True)
+                assert good.returncode == 0, good.stderr
+                assert credential not in good.stderr+good.stdout and header not in good.stderr+good.stdout
+                assert git('rev-parse', 'HEAD', cwd=clean) == latest
+                assert 'extraheader' not in git('config', '--local', '--list', cwd=clean)
+                bad = subprocess.run(['bash', '-c', release_checkout], env=dict(env, SA_RELEASE_COMMIT=sha), cwd=clean,
+                                     capture_output=True, text=True)
+                assert bad.returncode != 0 and 'main changed' in bad.stderr
+                print(fmt, 'authenticated build and release checkouts passed, invalid credentials and stale main rejected')
         finally:
             httpd.shutdown()
             worker.join()

@@ -7,25 +7,41 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      build_sha:
+        description: Exact Git commit to build
+        required: true
+        type: string
+    outputs:
+      artifact_id:
+        value: ${{ jobs.linux.outputs.artifact_id }}
+      windows_archive_sha256:
+        value: ${{ jobs.windows-storage.outputs.archive_sha256 }}
 
 permissions:
   contents: read
 
+env:
+  SA_BUILD_SHA: ${{ inputs.build_sha || github.sha }}
+
 jobs:
   linux:
     runs-on: ubuntu-24.04
+    outputs:
+      artifact_id: ${{ steps.candidate.outputs.artifact-id }}
     steps:
-      - name: Fetch and verify the triggering commit
+      - name: Fetch and verify the build commit
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           set +x
-          case "$GITHUB_SHA" in
+          case "$SA_BUILD_SHA" in
             (*[!0-9a-f]*|'') exit 1 ;;
           esac
-          case "${#GITHUB_SHA}" in
+          case "${#SA_BUILD_SHA}" in
             (40) object_format=sha1 ;;
             (64) object_format=sha256 ;;
             (*) exit 1 ;;
@@ -34,21 +50,25 @@ jobs:
           auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
           SA_GIT_AUTH="Authorization: Basic $auth" GIT_TERMINAL_PROMPT=0 \
             git --config-env="http.$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git.extraheader=SA_GIT_AUTH" \
-            fetch --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+            fetch --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$SA_BUILD_SHA"
           unset auth GITHUB_TOKEN
           test "$(git cat-file -t FETCH_HEAD)" = commit
           git checkout --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$SA_BUILD_SHA"
           test "$(git cat-file -t HEAD)" = commit
       - name: Install compilers
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-19 lld-19 cmake g++-11 g++-mingw-w64-x86-64-posix
+          sudo apt-get install -y clang-19 lld-19 cmake g++-11 g++-mingw-w64-x86-64-posix python3-yaml
+      - name: Test release automation and authenticated checkout
+        run: |
+          /usr/bin/python3 tests/check_ci_checkout.py
+          python3 tests/check_release.py
       - name: Bootstrap production tools
         run: ./scripts/bootstrap.sh --release
       - name: Build and verify the release archives
         env:
-          SA_RELEASE_COMMIT: ${{ github.sha }}
+          SA_RELEASE_COMMIT: ${{ env.SA_BUILD_SHA }}
         run: |
           test ! -e .deps/game
           make -j2 package NATIVE_CXX=g++-11 WINDOWS_CXX=x86_64-w64-mingw32-g++-posix
@@ -95,26 +115,29 @@ jobs:
           build/bridge_test "$PWD/dist/save_anywhere_storage.so"
           git diff --check
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: candidate
         with:
-          name: save-anywhere-local-release-candidates
+          name: save-anywhere-candidate-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.SA_BUILD_SHA }}
           path: dist/
           if-no-files-found: error
 
   windows-storage:
     runs-on: windows-2022
     needs: linux
+    outputs:
+      archive_sha256: ${{ steps.native.outputs.archive_sha256 }}
     steps:
-      - name: Fetch and verify the triggering commit
+      - name: Fetch and verify the build commit
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           set +x
-          case "$GITHUB_SHA" in
+          case "$SA_BUILD_SHA" in
             (*[!0-9a-f]*|'') exit 1 ;;
           esac
-          case "${#GITHUB_SHA}" in
+          case "${#SA_BUILD_SHA}" in
             (40) object_format=sha1 ;;
             (64) object_format=sha256 ;;
             (*) exit 1 ;;
@@ -123,17 +146,19 @@ jobs:
           auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
           SA_GIT_AUTH="Authorization: Basic $auth" GIT_TERMINAL_PROMPT=0 \
             git --config-env="http.$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git.extraheader=SA_GIT_AUTH" \
-            fetch --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+            fetch --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$SA_BUILD_SHA"
           unset auth GITHUB_TOKEN
           test "$(git cat-file -t FETCH_HEAD)" = commit
           git checkout --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$SA_BUILD_SHA"
           test "$(git cat-file -t HEAD)" = commit
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: save-anywhere-local-release-candidates
+          artifact-ids: ${{ needs.linux.outputs.artifact_id || '0' }}
+          merge-multiple: true
           path: candidate
       - name: Compile and run tests on Windows
+        id: native
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -165,12 +190,13 @@ jobs:
           }
           $windows = @(Get-ChildItem candidate -Filter '*-Windows-x64.zip')
           if ($windows.Count -ne 1) { throw 'Expected one Windows archive' }
-          if ((Get-FileHash $windows[0].FullName).Hash -ne $checksums[$windows[0].Name]) {
+          $archiveHash = (Get-FileHash $windows[0].FullName).Hash.ToLowerInvariant()
+          if ($archiveHash -cne $checksums[$windows[0].Name]) {
             throw 'Windows archive checksum mismatch'
           }
           Expand-Archive -LiteralPath $windows[0].FullName -DestinationPath installed
           $info = Get-Content installed/BUILD-INFO.json | ConvertFrom-Json
-          if ($info.git_commit -cne $env:GITHUB_SHA -or $info.license -cne 'GPL-3.0-only') {
+          if ($info.git_commit -cne $env:SA_BUILD_SHA -or $info.license -cne 'GPL-3.0-only') {
             throw 'Unexpected source revision or license'
           }
           $source = "Save_Anywhere-$($info.version)-Source.tar.gz"
@@ -188,4 +214,5 @@ jobs:
           dumpbin.exe /DEPENDENTS installed/save_anywhere_storage.dll
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & .\bridge_test.exe .\installed\save_anywhere_storage.dll
-          exit $LASTEXITCODE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "archive_sha256=$archiveHash" >> $env:GITHUB_OUTPUT

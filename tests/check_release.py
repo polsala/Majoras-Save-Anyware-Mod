@@ -1,0 +1,330 @@
+# SPDX-FileCopyrightText: 2026 PSala
+# SPDX-License-Identifier: GPL-3.0-only
+
+"""Exercise release preparation, publication retries and archive verification locally."""
+
+import contextlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import release
+
+
+class FixtureRemote(release.Remote):
+    """Use a disposable local Git remote and an in-memory GitHub release API."""
+
+    def __init__(self, path):
+        super().__init__()
+        self.git_url = str(path)
+        self.releases = []
+        self.assets = {}
+        self.data = {}
+        self.fail_create_response = False
+        self.fail_upload = None
+        self.fail_publish = False
+        self.calls = []
+
+    def api(self, endpoint, *args, data=None):
+        parsed = urlsplit(endpoint)
+        path = parsed.path.lstrip("/")
+        method = args[args.index("--method") + 1] if "--method" in args else "GET"
+        self.calls.append((method, path))
+        if path == self.endpoint:
+            if method == "POST":
+                assert data["draft"] and data["make_latest"] == "false"
+                assert not any(item["tag_name"] == data["tag_name"] for item in self.releases)
+                self.releases.append(data | {"id": 1, "html_url": f"{self.web}/releases/1"})
+                if self.fail_create_response:
+                    raise subprocess.CalledProcessError(1, ["gh", "api"])
+                return json.dumps(self.releases[-1])
+            assert "--paginate" in args and "--slurp" in args
+            return json.dumps([self.releases[:1], self.releases[1:]])
+        if path == f"{self.endpoint}/1":
+            if method == "PATCH":
+                assert data == {"draft": False, "make_latest": "true"}
+                assert len(self.assets) == 5 and all(asset["state"] == "uploaded" for asset in self.assets.values())
+                if self.fail_publish:
+                    raise subprocess.CalledProcessError(1, ["gh", "api"])
+                self.releases[0].update(data)
+            return json.dumps(self.releases[0])
+        if path == f"{self.endpoint}/1/assets" and method == "GET":
+            return json.dumps([list(self.assets.values())])
+        if path == f"{self.endpoint}/1/assets" and method == "POST":
+            assert parsed.netloc == "uploads.github.com" and self.releases[0]["draft"]
+            name = parse_qs(parsed.query)["name"][0]
+            contents = Path(args[args.index("--input") + 1])
+            assert name == contents.name and name not in self.assets
+            asset = {"id": len(self.data) + 1, "name": name, "size": contents.stat().st_size,
+                     "digest": f"sha256:{release.file_digest(contents)}", "state": "uploaded"}
+            self.assets[name] = asset
+            self.data[asset["id"]] = contents.read_bytes()
+            if self.fail_upload == name:
+                asset.update(state="starter", size=0)
+                raise subprocess.CalledProcessError(1, ["gh", "api"])
+            return json.dumps(asset)
+        if path.startswith(f"{self.endpoint}/assets/"):
+            asset_id = int(path.rsplit("/", 1)[-1])
+            if method == "DELETE":
+                name, asset = next((name, asset) for name, asset in self.assets.items() if asset["id"] == asset_id)
+                assert self.releases[0]["draft"] and asset["state"] == "starter"
+                del self.assets[name]
+                return b""
+            assert args == ("-H", "Accept: application/octet-stream")
+            return self.data[asset_id]
+        raise AssertionError((endpoint, args, data))
+
+
+@contextlib.contextmanager
+def repository(fmt="sha1", files=None):
+    original = Path.cwd()
+    with tempfile.TemporaryDirectory() as temp:
+        private = Path(temp)
+        bare = private / "remote.git"
+        working = private / "work"
+        output = private / "output"
+        env = {"GH_TOKEN": "dummy", "GITHUB_REPOSITORY": "example/save-anywhere",
+               "GITHUB_SERVER_URL": "https://github.com", "GITHUB_OUTPUT": str(output)}
+        with patch.dict(os.environ, env):
+            release.git("init", "--quiet", "--bare", "--initial-branch=main", f"--object-format={fmt}", str(bare))
+            release.git("init", "--quiet", "--initial-branch=main", f"--object-format={fmt}", str(working))
+            os.chdir(working)
+            try:
+                if files is None:
+                    files = {path: (ROOT / path).read_bytes() for path in
+                             ("mod.toml", "CHANGELOG.md", "scripts/dependencies.lock")}
+                for name, data in files.items():
+                    path = Path(name)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                release.git("add", ".")
+                release.git(*release.BOT, "commit", "-m", "Original project history")
+                release.git("push", str(bare), "HEAD:refs/heads/main")
+                yield FixtureRemote(bare), output
+            finally:
+                os.chdir(original)
+
+
+class ReleaseTest(unittest.TestCase):
+    def test_strict_version_input(self):
+        for tag in ("v0.0.0", "v1.0.1", "v1.10.0", "v2.0.0"):
+            self.assertIsNotNone(release.TAG.fullmatch(tag))
+        for tag in ("1.0.0", "v1.0", "v1.0.00", "v01.1.1", "v1.01.0", " v1.0.0", "v1.0.0\n",
+                    "v1.0.0-rc.1", "v1.0.0+x", "v1.0.0;exit", "v１.0.0", "v1.0.0/extra"):
+            with self.subTest(tag=tag), patch.dict(os.environ, SA_REQUESTED_VERSION=tag), \
+                    patch.object(sys, "argv", ["release.py", "prepare"]), patch.object(release, "Remote") as remote:
+                with self.assertRaisesRegex(SystemExit, "stable release version"):
+                    release.main()
+                remote.assert_not_called()
+
+    def test_downgrades_and_published_duplicates(self):
+        with repository() as (remote, _):
+            published = {"tag_name": "v1.9.9", "draft": False, "prerelease": False}
+            remote.releases += [published | {"tag_name": "v99.0.0-rc.1", "prerelease": True}, published]
+            self.assertEqual(release.release_state(remote, "v1.10.0", "1.9.9"), (None, "v1.9.9"))
+            for tag, current, expected in (("v1.9.9", "1.9.9", "already been published"),
+                                           ("v1.9.8", "1.0.0", "lower than published"),
+                                           ("v1.10.0", "1.11.0", "lower than manifest")):
+                with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, expected):
+                    release.release_state(remote, tag, current)
+
+    def test_initial_release_and_unpublished_tag_retry_in_both_object_formats(self):
+        for fmt in ("sha1", "sha256"):
+            with self.subTest(format=fmt), repository(fmt) as (remote, output):
+                commit = release.git("rev-parse", "HEAD")
+                release.prepare(remote, "v1.0.0")
+                self.assertEqual(output.read_text(), f"tag=v1.0.0\ncommit={commit}\n")
+                self.assertEqual(release.git("status", "--short"), "")
+                self.assertEqual(release.git("rev-parse", "HEAD"), commit)
+                self.assertEqual(release.git("tag"), "")
+                release.git(*release.BOT, "tag", "-am", "initial", "v1.0.0")
+                release.git("push", remote.git_url, "refs/tags/v1.0.0:refs/tags/v1.0.0")
+                release.prepare(remote, "v1.0.0")
+                self.assertEqual(release.git("rev-parse", "HEAD"), commit)
+
+    def test_patch_minor_major_preparation_and_fallback_commit_notes(self):
+        for tag in ("v1.0.1", "v1.1.0", "v2.0.0"):
+            with self.subTest(tag=tag), repository() as (remote, output):
+                history = release.CHANGELOG.read_text()
+                original = tomllib.loads(release.MANIFEST.read_text())
+                release.git(*release.BOT, "tag", "-am", "initial", "v1.0.0")
+                release.git("push", remote.git_url, "refs/tags/v1.0.0:refs/tags/v1.0.0")
+                remote.releases.append({"tag_name": "v1.0.0", "draft": False, "prerelease": False})
+                release.git(*release.BOT, "commit", "--allow-empty", "-m", "Document the controls")
+                release.git("push", remote.git_url, "HEAD:refs/heads/main")
+                release.prepare(remote, tag)
+                commit = release.git("rev-parse", "HEAD")
+                self.assertEqual(output.read_text(), f"tag={tag}\ncommit={commit}\n")
+                self.assertEqual(release.git("-C", remote.git_url, "rev-parse", "main"), commit)
+                self.assertEqual(release.git("show", "-s", "--format=%s"), f"chore(release): {tag}")
+                original["manifest"]["version"] = tag[1:]
+                self.assertEqual(tomllib.loads(release.MANIFEST.read_text()), original)
+                changelog = release.CHANGELOG.read_text()
+                self.assertIn(history.split("\n", 2)[2].strip(), changelog)
+                self.assertRegex(changelog, rf"(?m)^## {tag[1:]} — \d{{4}}-\d\d-\d\d$")
+                changes = release.release_section(changelog, tag[1:])
+                self.assertIn("Document the controls", changes)
+                self.assertNotIn("Original project history", changes)
+                release.prepare(remote, tag)
+                self.assertEqual(release.git("rev-parse", "HEAD"), commit)
+                self.assertEqual(release.CHANGELOG.read_text(), changelog)
+
+    def test_unreleased_promotion_keeps_history_and_prepared_versions(self):
+        history = "## 1.0.0 — Initial release\n\n- Original entries.\n"
+        changelog = f"# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n- Actual entry.\n\n{history}"
+        fallback = unittest.mock.Mock(return_value="- Fallback subject")
+        prepared = release.prepare_changelog(changelog, "1.0.1", "2026-12-10", fallback)
+        self.assertIn("## [Unreleased]\n\n## 1.0.1 — 2026-12-10\n\n### Fixed\n\n- Actual entry.", prepared)
+        self.assertTrue(prepared.endswith(history))
+        self.assertEqual(release.prepare_changelog(prepared, "1.0.1", "2026-12-11", fallback), prepared)
+        fallback.assert_not_called()
+        empty = f"# Changelog\n\n## Unreleased\n\n<!-- Add entries here. -->\n\n{history}"
+        self.assertIn("<!-- Add entries here. -->\n\n## 1.0.1 — 2026-12-10",
+                      release.prepare_changelog(empty, "1.0.1", "2026-12-10", fallback))
+        fallback.assert_called_once()
+
+    def test_mismatched_tag_and_concurrent_main(self):
+        with repository() as (remote, _):
+            original = release.git("rev-parse", "HEAD")
+            release.git(*release.BOT, "tag", "-am", "wrong commit", "v1.0.1")
+            release.git(*release.BOT, "commit", "--allow-empty", "-m", "New main")
+            base = release.git("rev-parse", "HEAD")
+            release.git("push", remote.git_url, "HEAD:refs/heads/main", "refs/tags/v1.0.1")
+            with self.assertRaisesRegex(ValueError, "points to"):
+                release.prepare(remote, "v1.0.1")
+            release.git(*release.BOT, "commit", "--allow-empty", "-m", "New candidate")
+            release.git("-C", remote.git_url, "update-ref", "refs/heads/main", original, base)
+            with self.assertRaisesRegex(ValueError, "main changed"):
+                remote.current_tag("v1.0.0", base)
+            # Even a remote rewind that would allow a normal fast-forward is rejected.
+            with self.assertRaises(subprocess.CalledProcessError):
+                remote.push_main(base, release.git("rev-parse", "HEAD"))
+            self.assertEqual(release.git("-C", remote.git_url, "rev-parse", "main"), original)
+
+    def test_publication_requires_verified_assets_and_retries_the_same_draft(self):
+        with repository("sha256") as (remote, output):
+            commit = release.git("rev-parse", "HEAD")
+            paths = {f"asset-{i}": output.parent / f"asset-{i}" for i in range(5)}
+            for name, path in paths.items():
+                path.write_bytes(name.encode())
+            with patch.dict(os.environ, SA_RELEASE_COMMIT=commit, SA_WINDOWS_ARCHIVE_SHA256="dummy"), \
+                    patch.object(release, "public_assets", side_effect=ValueError("Invalid archive")):
+                with self.assertRaisesRegex(ValueError, "Invalid archive"):
+                    release.publish(remote, "v1.0.0", output.parent)
+                self.assertIsNone(remote.current_tag("v1.0.0", commit))
+            with patch.dict(os.environ, SA_RELEASE_COMMIT=commit, SA_WINDOWS_ARCHIVE_SHA256="dummy"), \
+                    patch.object(release, "public_assets", return_value=paths):
+                remote.fail_create_response = True
+                remote.fail_upload = "asset-2"
+                with self.assertRaises(subprocess.CalledProcessError):
+                    release.publish(remote, "v1.0.0", output.parent)
+                tag_oid = remote.current_tag("v1.0.0", commit)
+                self.assertTrue(tag_oid and remote.releases[0]["draft"])
+                self.assertIn("Save Anywhere v1.0.0", remote.releases[0]["name"])
+                self.assertIn("Independent persistent checkpoints", remote.releases[0]["body"])
+                self.assertIn(release.marker(commit), remote.releases[0]["body"])
+                self.assertEqual(remote.assets["asset-2"]["state"], "starter")
+                self.assertEqual(remote.calls.count(("PATCH", f"{remote.endpoint}/1")), 0)
+                notes = remote.releases[0]["body"]
+                remote.releases[0]["body"] = notes.replace(release.marker(commit), release.marker("0" * 64))
+                with self.assertRaisesRegex(ValueError, "cannot be matched"):
+                    release.publish(remote, "v1.0.0", output.parent)
+                remote.releases[0]["body"] = notes
+                remote.fail_upload = None
+                remote.fail_publish = True
+                remote.assets["asset-0"]["digest"] = None  # Exercise binary download verification.
+                with self.assertRaisesRegex(ValueError, "still a draft"):
+                    release.publish(remote, "v1.0.0", output.parent)
+                self.assertEqual(remote.assets.keys(), paths.keys())
+                remote.fail_publish = False
+                wrong_hash = remote.assets["asset-1"]["digest"]
+                remote.assets["asset-1"]["digest"] = "sha256:" + "0" * 64
+                with self.assertRaisesRegex(ValueError, "different checksum"):
+                    release.publish(remote, "v1.0.0", output.parent)
+                remote.assets["asset-1"]["digest"] = wrong_hash
+                release.publish(remote, "v1.0.0", output.parent)
+                self.assertFalse(remote.releases[0]["draft"])
+                self.assertEqual(remote.current_tag("v1.0.0", commit), tag_oid)
+                self.assertEqual(remote.calls.count(("POST", remote.endpoint)), 1)
+                self.assertEqual(remote.calls.count(("POST", f"{remote.endpoint}/1/assets")), 6)
+                with self.assertRaisesRegex(ValueError, "already been published"):
+                    release.publish(remote, "v1.0.0", output.parent)
+
+    def test_public_asset_selection_and_version_binding(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("package", ROOT / "scripts/package.py")
+        package = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(package)
+        files = package.read_source()
+        files["mod.toml"] = release.manifest_version(files["mod.toml"].decode(), "1.10.2").encode()
+        with repository("sha256", files) as (_, output), patch.dict(sys.modules, package=package):
+            spec.loader.exec_module(package)
+            commit = release.git("rev-parse", "HEAD")
+            source = package.source_tar(files)
+            nrm_manifest = {"id": "polsala_save_anywhere", "game_id": "mm", "version": "1.10.2",
+                            "minimum_recomp_version": "1.2.2",
+                            "native_libraries": {package.SIDECAR: ["save_anywhere_storage"]}}
+            nrm = package.archived({"mod.json": json.dumps(nrm_manifest).encode(), "mod_binary.bin": b"MIPS",
+                                    "mod_syms.bin": b"N64RSYMS\x01\x00\x00\x00"})
+            info = {"version": "1.10.2", "license": "GPL-3.0-only", "git_commit": commit,
+                    "source_archive": package.SOURCE, "source_sha256": package.digest(source),
+                    "source_files_sha256": package.digest(package.ledger(files)),
+                    "dependencies": package.dependency_pins(files), "guest_headers": sorted(package.GUEST_HEADERS)}
+            all_files = files | {package.SOURCE: source, package.NRM: nrm, package.LINUX: b"so",
+                                 package.WINDOWS: b"dll", package.INFO: json.dumps(info).encode(),
+                                 "manifest.json": package.thunderstore_manifest(), "icon.png": package.icon()}
+            artifacts = {name: all_files[name] for name in package.ARTIFACTS - set(package.ZIPS)}
+            for name, allowed in package.ZIPS.items():
+                artifacts[name] = package.archived({member: all_files[member] for member in allowed})
+            candidate = output.parent / "candidate"
+            candidate.mkdir()
+            for name, payload in (artifacts | {"SHA256SUMS": package.ledger(artifacts)}).items():
+                (candidate / name).write_bytes(payload)
+            public = output.parent / "public"
+            public.mkdir()
+            windows = release.file_digest(candidate / "Save_Anywhere-1.10.2-Windows-x64.zip")
+            with patch.dict(os.environ, SA_RELEASE_COMMIT=commit), patch.object(package, "validate_native"):
+                selected = release.public_assets(candidate, public, "v1.10.2", commit, windows)
+                expected = {*package.ZIPS, package.SOURCE}
+                self.assertEqual(selected.keys(), expected | {"SHA256SUMS"})
+                self.assertEqual(selected["SHA256SUMS"].read_bytes(), package.ledger({n: artifacts[n] for n in expected}))
+                self.assertEqual((candidate / "SHA256SUMS").read_bytes(), package.ledger(artifacts))
+                with self.assertRaisesRegex(ValueError, "differs from the manifest"):
+                    release.public_assets(candidate, public, "v1.10.3", commit, windows)
+                with self.assertRaisesRegex(ValueError, "Windows did not validate"):
+                    release.public_assets(candidate, public, "v1.10.2", commit, "0" * 64)
+                with self.assertRaisesRegex(ValueError, "differs from the release commit"):
+                    release.MANIFEST.write_text(release.MANIFEST.read_text() + "\n# edit\n")
+                    release.git(*release.BOT, "commit", "-am", "Changed source")
+                    newer = release.git("rev-parse", "HEAD")
+                    release.public_assets(candidate, public, "v1.10.2", newer, windows)
+                with patch.dict(os.environ, SA_RELEASE_COMMIT="0" * 64), \
+                        self.assertRaisesRegex(ValueError, "Unexpected Git revision"):
+                    release.public_assets(candidate, public, "v1.10.2", commit, windows)
+
+                thunderstore = "Save_Anywhere-1.10.2-Thunderstore.zip"
+                contents = {name: all_files[name] for name in package.ZIPS[thunderstore]}
+                contents["manifest.json"] = contents["manifest.json"].replace(b"1.10.2", b"1.10.3")
+                wrong = artifacts | {thunderstore: package.archived(contents)}
+                (candidate / thunderstore).write_bytes(wrong[thunderstore])
+                (candidate / "SHA256SUMS").write_bytes(package.ledger(wrong))
+                with self.assertRaisesRegex(ValueError, "Unexpected Thunderstore manifest or icon"):
+                    release.public_assets(candidate, public, "v1.10.2", commit, windows)
+                (candidate / thunderstore).write_bytes(artifacts[thunderstore])
+                (candidate / "SHA256SUMS").write_bytes(package.ledger(artifacts))
+                (candidate / package.WINDOWS).write_bytes(b"tampered")
+                with self.assertRaisesRegex(ValueError, "Release checksums differ"):
+                    release.public_assets(candidate, public, "v1.10.2", commit, windows)
+
+
+if __name__ == "__main__":
+    unittest.main()

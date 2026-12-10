@@ -14,9 +14,11 @@ make test test-game test-bridge stress sanitize sanitize-game analyze \
 
 The Linux integration harness uses Xvfb, xdotool, ImageMagick, Python 3.11 or newer, the installed Zelda64Recomp 1.2.2, a locally supplied ROM and a disposable flash fixture. It copies flash files into an isolated profile, installs the package, checks captured payloads against the committed slot, and compares pre-update and first-update diagnostics. It checks continued movement by creating a second checkpoint and compares original flash hashes around the checkpoint operations. It terminates the child process and deletes the temporary profile. Evidence contains logs, hashes and screenshots when requested by the harness. Store it outside release archives.
 
+Set `PACKAGE` to the path of the Linux ZIP you want to test.
+
 ```sh
 python3 tests/play_game.py --game "$GAME" --rom "$ROM" --flash "$DISPOSABLE_FLASH" \
-  --package dist/Save_Anywhere-1.0.0-Linux-x64.zip --fault collision \
+  --package "$PACKAGE" --fault collision \
   --evidence /tmp/save-anywhere-collision-evidence
 ```
 
@@ -25,7 +27,7 @@ Build the separate scenario probe to select a vanilla entrance, form and clock w
 ```sh
 make game-probe
 python3 tests/play_game.py --game "$GAME" --rom "$ROM" --flash "$DISPOSABLE_FLASH" \
-  --package dist/Save_Anywhere-1.0.0-Linux-x64.zip --probe build/save_anywhere_game_probe.nrm \
+  --package "$PACKAGE" --probe build/save_anywhere_game_probe.nrm \
   --entrance 0x3000 --scene 27 --form 3 --day 1 \
   --evidence /tmp/save-anywhere-woodfall-evidence
 python3 tests/check_gameplay_log.py /tmp/save-anywhere-woodfall-evidence/in-session.log \
@@ -43,6 +45,8 @@ Use `--mechanic Crystal --entrance 0x2600 --scene 22` for a stock Stone Tower cr
 ## CI and performance checks
 
 Run `python3 tests/check_ci_checkout.py` with PyYAML installed to test the workflow's checkout against loopback-only SHA-1 and SHA-256 Git servers with dummy credentials.
+
+Run `python3 tests/check_release.py` to exercise release preparation, archive checks and publication retries with disposable Git repositories and a mocked GitHub API.
 
 Run `--idle-seconds 16` and then the same command with `--without-save-anywhere`, each with a fresh evidence directory and with no other gameplay runs active. The observer records guest-frame intervals and update time. The harness samples process CPU time and RSS. Renderer frame time is a separate measurement.
 

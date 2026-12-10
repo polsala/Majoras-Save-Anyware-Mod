@@ -2,6 +2,8 @@
 
 Save Anywhere is a free, open-source community mod for Majora's Mask: Recompiled. Create a checkpoint when real life needs your attention and pick up later without having to reach an Owl Statue. Speedrunners can also use checkpoints to practise specific sections of the game.
 
+**[Download Save Anywhere from GitHub Releases](https://github.com/polsala/Majoras-Save-Anyware-Mod/releases/latest)**
+
 ## Features
 
 - Quick Save, Quick Load, four manual slots and up to three optional rotating automatic checkpoints. The save manager lets you name, describe, sort, protect and delete checkpoints.
@@ -11,7 +13,7 @@ Save Anywhere is a free, open-source community mod for Majora's Mask: Recompiled
 
 ## Supported platforms
 
-Save Anywhere 1.0.0 targets Zelda64Recomp **1.2.2** and the **North American US revision 1** of Majora's Mask.
+Save Anywhere targets Zelda64Recomp **1.2.2** and the **North American US revision 1** of Majora's Mask.
 
 | Platform | Validation |
 | --- | --- |
@@ -23,9 +25,10 @@ See [compatibility and restoration scope](docs/compatibility.md) for platform an
 
 ## Installation
 
-1. Close Zelda 64: Recompiled and extract the ZIP for your platform.
-2. Copy `save_anywhere.nrm` and its matching native library directly into the runtime profile's `mods` directory. Use `save_anywhere_storage.so` on Linux or Steam Deck and `save_anywhere_storage.dll` on Windows.
-3. Open Recompiled, choose **Mods**, enable **Save Anywhere**, and start Majora's Mask.
+1. Download the asset ending in `-Linux-x64.zip` for Linux x86-64 or Steam Deck with a compatible Linux runtime and libraries. On Windows x86-64, choose the asset ending in `-Windows-x64.zip`. [Latest release](https://github.com/polsala/Majoras-Save-Anyware-Mod/releases/latest)
+2. Close Zelda64Recomp and extract the ZIP.
+3. Copy `save_anywhere.nrm` and its matching sidecar from the ZIP into the runtime profile's `mods` directory. Use `save_anywhere_storage.so` on Linux or Steam Deck and `save_anywhere_storage.dll` on Windows.
+4. Open Recompiled, choose **Mods**, enable **Save Anywhere**, and start Majora's Mask.
 
 The usual mod directories are `~/.config/Zelda64Recompiled/mods` on Linux and Steam Deck desktop mode and `%LOCALAPPDATA%\Zelda64Recompiled\mods` on Windows. Use the corresponding configuration directory for Flatpak or a portable installation.
 
@@ -51,10 +54,6 @@ Use **Manage Saves** to edit a slot's name and description, protect it or delete
 Save Anywhere reconstructs logical gameplay state. Camera motion, animations and some actors rebuild when the scene loads. Finish combat, land from a jump or leave the water before saving. Climbing and active cutscenes also defer capture. The manager shows capture eligibility. A deferred save can capture a later moment within ten seconds.
 
 See [restoration scope](docs/compatibility.md#restoration-scope) and [actor coverage](docs/actors.md) for the supported states and recovery options.
-
-## Downloads
-
-Check for platform packages and matching source on [GitHub Releases](https://github.com/polsala/Majoras-Save-Anyware-Mod/releases). See [package contents and verification](docs/distribution.md).
 
 ## Building from source
 
