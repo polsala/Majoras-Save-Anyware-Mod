@@ -1,0 +1,9 @@
+/* SPDX-FileCopyrightText: 2026 PSala
+ * SPDX-License-Identifier: GPL-3.0-only */
+
+{
+    global:
+        recomp_api_version;
+        save_anywhere_storage;
+    local: *;
+};

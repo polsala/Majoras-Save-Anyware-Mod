@@ -1,0 +1,74 @@
+# SPDX-FileCopyrightText: 2026 PSala
+# SPDX-License-Identifier: GPL-3.0-only
+
+[manifest]
+id = "polsala_save_anywhere"
+version = "1.0.0"
+display_name = "Save Anywhere"
+description = "Keep independent gameplay checkpoints for grounded exploration. Supported actors are restored and verified. Camera and other actor behavior rebuild with the scene."
+short_description = "Independent gameplay checkpoints for Majora's Mask."
+authors = ["polsala"]
+game_id = "mm"
+minimum_recomp_version = "1.2.2"
+dependencies = []
+optional_dependencies = []
+native_libraries = [{ name = "save_anywhere_storage", funcs = ["save_anywhere_storage"] }]
+
+[inputs]
+elf_path = "@BUILD@/mod.elf"
+mod_filename = "save_anywhere"
+func_reference_syms_file = "@SYMS@/mm.us.rev1.syms.toml"
+data_reference_syms_files = ["@SYMS@/mm.us.rev1.datasyms.toml"]
+additional_files = []
+
+[[manifest.config_options]]
+id = "shortcuts"
+name = "Gameplay shortcuts"
+description = "Select the modifier chord. Up opens the manager, Right saves, and Down loads."
+type = "Enum"
+options = ["L + Z + D-Pad", "L + R + D-Pad", "Disabled"]
+default = "L + Z + D-Pad"
+
+[[manifest.config_options]]
+id = "confirm_load"
+name = "Confirm Quick Load"
+description = "Ask before replacing the current gameplay state."
+type = "Enum"
+options = ["On", "Off"]
+default = "On"
+
+[[manifest.config_options]]
+id = "autosaves"
+name = "Automatic checkpoints"
+description = "Keep separate rolling checkpoints during supported exploration."
+type = "Enum"
+options = ["Off", "One slot", "Two slots", "Three slots"]
+default = "Off"
+
+[[manifest.config_options]]
+id = "auto_interval"
+name = "Automatic checkpoint interval"
+description = "Seconds between automatic checkpoints."
+type = "Number"
+min = 60
+max = 900
+step = 30
+precision = 0
+percent = false
+default = 180
+
+[[manifest.config_options]]
+id = "notifications"
+name = "Notifications"
+description = "Display a brief in-game confirmation after a completed operation."
+type = "Enum"
+options = ["On", "Off"]
+default = "On"
+
+[[manifest.config_options]]
+id = "diagnostics"
+name = "Diagnostics"
+description = "Log checkpoint decisions, verification and timings to the game console."
+type = "Enum"
+options = ["Off", "On"]
+default = "Off"

@@ -1,0 +1,191 @@
+# SPDX-FileCopyrightText: 2026 PSala
+# SPDX-License-Identifier: GPL-3.0-only
+
+name: Build and verify
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Fetch and verify the triggering commit
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          set +x
+          case "$GITHUB_SHA" in
+            (*[!0-9a-f]*|'') exit 1 ;;
+          esac
+          case "${#GITHUB_SHA}" in
+            (40) object_format=sha1 ;;
+            (64) object_format=sha256 ;;
+            (*) exit 1 ;;
+          esac
+          git init --object-format="$object_format" .
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
+          SA_GIT_AUTH="Authorization: Basic $auth" GIT_TERMINAL_PROMPT=0 \
+            git --config-env="http.$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git.extraheader=SA_GIT_AUTH" \
+            fetch --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          unset auth GITHUB_TOKEN
+          test "$(git cat-file -t FETCH_HEAD)" = commit
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git cat-file -t HEAD)" = commit
+      - name: Install compilers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-19 lld-19 cmake g++-11 g++-mingw-w64-x86-64-posix
+      - name: Bootstrap production tools
+        run: ./scripts/bootstrap.sh --release
+      - name: Build and verify the release archives
+        env:
+          SA_RELEASE_COMMIT: ${{ github.sha }}
+        run: |
+          test ! -e .deps/game
+          make -j2 package NATIVE_CXX=g++-11 WINDOWS_CXX=x86_64-w64-mingw32-g++-posix
+          clang-19 --version
+          x86_64-w64-mingw32-g++-posix --version
+          for archive in dist/*.zip dist/*.nrm; do unzip -t "$archive"; done
+          python3 scripts/package.py --verify dist
+          (cd dist && sha256sum -c SHA256SUMS)
+      - name: Rebuild from the extracted source archive
+        run: |
+          original="$PWD/dist"
+          clean=$(mktemp -d)
+          tar -xf "$original"/Save_Anywhere-*-Source.tar.gz -C "$clean"
+          cd "$clean"/Save_Anywhere-*
+          test ! -e .deps && test ! -e build
+          ./scripts/bootstrap.sh --release
+          test ! -e .deps/game
+          make -j2 package NATIVE_CXX=g++-11 WINDOWS_CXX=x86_64-w64-mingw32-g++-posix
+          python3 scripts/package.py --verify dist
+          (cd dist && sha256sum -c SHA256SUMS)
+          for artifact in dist/*.nrm dist/*.so dist/*.dll dist/*-Source.tar.gz; do
+            cmp "$artifact" "$original/${artifact##*/}"
+          done
+          # The checkout has a verified Git identity. The source tarball carries its file hashes.
+          python3 - "$original" <<'PY'
+          import json, pathlib, sys, zipfile
+
+          def members(path):
+              with zipfile.ZipFile(path) as archive:
+                  contents = {name: archive.read(name) for name in archive.namelist()}
+              info = json.loads(contents["BUILD-INFO.json"])
+              del info["git_commit"]
+              contents["BUILD-INFO.json"] = info
+              return contents
+
+          for archive in pathlib.Path("dist").glob("*.zip"):
+              assert members(archive) == members(pathlib.Path(sys.argv[1]) / archive.name), archive.name
+          PY
+      - name: Run developer and pinned reference checks
+        run: |
+          ./scripts/bootstrap.sh
+          make test test-game test-bridge stress sanitize sanitize-game analyze \
+            check-scene-bounds check-reference-symbols check-reference-abi
+          build/bridge_test "$PWD/dist/save_anywhere_storage.so"
+          git diff --check
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: save-anywhere-local-release-candidates
+          path: dist/
+          if-no-files-found: error
+
+  windows-storage:
+    runs-on: windows-2022
+    needs: linux
+    steps:
+      - name: Fetch and verify the triggering commit
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          set +x
+          case "$GITHUB_SHA" in
+            (*[!0-9a-f]*|'') exit 1 ;;
+          esac
+          case "${#GITHUB_SHA}" in
+            (40) object_format=sha1 ;;
+            (64) object_format=sha256 ;;
+            (*) exit 1 ;;
+          esac
+          git init --object-format="$object_format" .
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\r\n')
+          SA_GIT_AUTH="Authorization: Basic $auth" GIT_TERMINAL_PROMPT=0 \
+            git --config-env="http.$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git.extraheader=SA_GIT_AUTH" \
+            fetch --no-tags --depth=1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          unset auth GITHUB_TOKEN
+          test "$(git cat-file -t FETCH_HEAD)" = commit
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git cat-file -t HEAD)" = commit
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: save-anywhere-local-release-candidates
+          path: candidate
+      - name: Compile and run tests on Windows
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC not found' }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath "$vs" -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          cl.exe /nologo /std:c++20 /EHsc /O2 /DSA_STORAGE_TEST /Iinclude /Inative tests/storage_test.cpp native/storage.cpp /Fe:storage_test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\storage_test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\storage_test.exe --stress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $target = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/sa-reparse-target"
+          $junction = New-Item -ItemType Junction -Path "$env:RUNNER_TEMP/sa-reparse-junction" -Target $target.FullName
+          & .\storage_test.exe (Join-Path $junction.FullName 'original.bin') reject-reparse
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cl.exe /nologo /std:c++20 /EHsc /O2 /LD /Iinclude /Inative /Ivendor/N64Recomp/include native/bridge.cpp native/storage.cpp /Fe:save_anywhere_storage.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cl.exe /nologo /std:c++20 /EHsc /O2 /Iinclude /Ivendor/N64Recomp/include tests/bridge_test.cpp /Fe:bridge_test.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\bridge_test.exe .\save_anywhere_storage.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $checksums = @{}
+          foreach ($line in Get-Content candidate/SHA256SUMS) {
+            if ($line -notmatch '^([0-9a-f]{64})  ([^/\\]+)$') { throw 'Malformed checksum entry' }
+            $checksums[$Matches[2]] = $Matches[1]
+          }
+          $windows = @(Get-ChildItem candidate -Filter '*-Windows-x64.zip')
+          if ($windows.Count -ne 1) { throw 'Expected one Windows archive' }
+          if ((Get-FileHash $windows[0].FullName).Hash -ne $checksums[$windows[0].Name]) {
+            throw 'Windows archive checksum mismatch'
+          }
+          Expand-Archive -LiteralPath $windows[0].FullName -DestinationPath installed
+          $info = Get-Content installed/BUILD-INFO.json | ConvertFrom-Json
+          if ($info.git_commit -cne $env:GITHUB_SHA -or $info.license -cne 'GPL-3.0-only') {
+            throw 'Unexpected source revision or license'
+          }
+          $source = "Save_Anywhere-$($info.version)-Source.tar.gz"
+          foreach ($dir in 'installed', 'candidate') {
+            $sourceHash = (Get-FileHash "$dir/$source").Hash
+            if ($sourceHash -ne $info.source_sha256 -or $sourceHash -ne $checksums[$source]) {
+              throw "Source archive checksum mismatch in $dir"
+            }
+          }
+          foreach ($name in 'save_anywhere.nrm', 'save_anywhere_storage.dll') {
+            if ((Get-FileHash "installed/$name").Hash -ne $checksums[$name]) {
+              throw "Packaged component checksum mismatch for $name"
+            }
+          }
+          dumpbin.exe /DEPENDENTS installed/save_anywhere_storage.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\bridge_test.exe .\installed\save_anywhere_storage.dll
+          exit $LASTEXITCODE

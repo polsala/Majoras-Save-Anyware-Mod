@@ -1,0 +1,182 @@
+# Majora's Mask US rev 1 ABI addresses used by Save Anywhere.
+# See docs/legal.md for provenance.
+
+[[section]]
+name = "..boot"
+rom = 0x1060
+vram = 0x80080060
+size = 0x194A0
+functions = [
+    { name = "Rand_Next", vram = 0x80086FA0, size = 0x30 },
+    { name = "Rand_Seed", vram = 0x80086FD0, size = 0xC },
+    { name = "bcmp", vram = 0x80090300, size = 0x120 },
+    { name = "bzero", vram = 0x80089630, size = 0xA0 },
+    { name = "memcpy", vram = 0x8008F208, size = 0x2C },
+    { name = "osGetTime", vram = 0x80090420, size = 0x84 },
+    { name = "osSendMesg", vram = 0x80087B10, size = 0x14C },
+    { name = "sprintf", vram = 0x800878A4, size = 0x58 },
+]
+
+[[section]]
+name = "..code"
+rom = 0xB3C000
+vram = 0x800A5AC0
+size = 0x13E4E0
+functions = [
+    { name = "Actor_AddToCategory", vram = 0x800BAAB4, size = 0x70 },
+    { name = "Actor_Delete", vram = 0x800BB498, size = 0x104 },
+    { name = "Actor_SetObjectDependency", vram = 0x800B67FC, size = 0x38 },
+    { name = "Actor_SpawnEntry", vram = 0x800BB2D0, size = 0x1C8 },
+    { name = "Actor_SpawnSetupActors", vram = 0x800B9334, size = 0x158 },
+    { name = "Actor_UpdateAll", vram = 0x800B9780, size = 0x284 },
+    { name = "Actor_WorldYawTowardActor", vram = 0x800B6CD4, size = 0x2C },
+    { name = "BgCheck_EntityCheckCeiling", vram = 0x800C4F84, size = 0x50 },
+    { name = "BgCheck_EntityLineTest2", vram = 0x800C5650, size = 0x90 },
+    { name = "BgCheck_EntityRaycastFloor5", vram = 0x800C411C, size = 0x6C },
+    { name = "BgCheck_EntitySphVsWall4", vram = 0x800C4DA4, size = 0x6C },
+    { name = "CutsceneManager_GetCurrentCsId", vram = 0x800F207C, size = 0x10 },
+    { name = "DynaPoly_GetActor", vram = 0x800C6248, size = 0x74 },
+    { name = "DynaPoly_UpdateContext", vram = 0x800C73E4, size = 0x188 },
+    { name = "Entrance_GetSceneIdAbsolute", vram = 0x80132338, size = 0x3C },
+    { name = "Entrance_GetSpawnNum", vram = 0x80132374, size = 0x2C },
+    { name = "Environment_IsTimeStopped", vram = 0x800FE4A8, size = 0x10 },
+    { name = "Environment_Update", vram = 0x800F8CD4, size = 0xB0 },
+    { name = "Environment_UpdateTime", vram = 0x800F6B44, size = 0x1A8 },
+    { name = "Flags_GetClear", vram = 0x800B5CC4, size = 0x18 },
+    { name = "Flags_GetClearTemp", vram = 0x800B5D18, size = 0x18 },
+    { name = "Flags_GetCollectible", vram = 0x800B5D6C, size = 0x44 },
+    { name = "Flags_GetSwitch", vram = 0x800B5BB0, size = 0x44 },
+    { name = "Flags_GetTreasure", vram = 0x800B5C78, size = 0x18 },
+    { name = "Interface_DrawTimers", vram = 0x8011CA64, size = 0x1950 },
+    { name = "Lib_MemCpy", vram = 0x800FEC90, size = 0x30 },
+    { name = "Math_CosF", vram = 0x80179540, size = 0x54 },
+    { name = "Math_CosS", vram = 0x800FED44, size = 0x40 },
+    { name = "Math_SinF", vram = 0x801794EC, size = 0x54 },
+    { name = "Math_SinS", vram = 0x800FED84, size = 0x40 },
+    { name = "Math_Vec3f_DistXZ", vram = 0x800FF92C, size = 0x34 },
+    { name = "Object_IsLoaded", vram = 0x8012F668, size = 0x30 },
+    { name = "Object_UpdateEntries", vram = 0x8012F4FC, size = 0x10C },
+    { name = "Play_Destroy", vram = 0x8016613C, size = 0x288 },
+    { name = "Play_Draw", vram = 0x80168DAC, size = 0x1B8 },
+    { name = "Play_GetOriginalSceneId", vram = 0x80169CBC, size = 0x84 },
+    { name = "Play_InCsMode", vram = 0x801690CC, size = 0x34 },
+    { name = "Play_Init", vram = 0x8016A2C8, size = 0x940 },
+    { name = "Play_UpdateTransition", vram = 0x80166B30, size = 0xCE4 },
+    { name = "Room_AllocateAndLoad", vram = 0x8012E750, size = 0x21C },
+    { name = "Scene_CommandTimeSettings", vram = 0x80130018, size = 0x324 },
+    { name = "Scene_ExecuteCommands", vram = 0x801306E8, size = 0x80 },
+    { name = "SysFlashrom_AwaitResult", vram = 0x80185F04, size = 0x60 },
+    { name = "SysFlashrom_IsInit", vram = 0x801857C0, size = 0x10 },
+    { name = "SysFlashrom_ThreadEntry", vram = 0x80185D40, size = 0x9C },
+    { name = "SysFlashrom_WriteDataAsync", vram = 0x80185DDC, size = 0xE8 },
+    { name = "WaterBox_GetSurface1", vram = 0x800CA1AC, size = 0x3C },
+    { name = "func_800A640C", vram = 0x800A640C, size = 0x244 },
+]
+
+[[section]]
+name = "..ovl_player_actor"
+rom = 0xCA7F00
+vram = 0x8082DA90
+size = 0x35060
+relocs = []
+functions = [
+    { name = "Player_Action_10", vram = 0x8084AB4C, size = 0x138 },
+    { name = "Player_Action_13", vram = 0x8084AF9C, size = 0x150 },
+    { name = "Player_Action_4", vram = 0x80849FE0, size = 0x28C },
+    { name = "func_80839E74", vram = 0x80839E74, size = 0x5C },
+    { name = "func_8083A794", vram = 0x8083A794, size = 0xB0 },
+    { name = "func_8083B0E4", vram = 0x8083B0E4, size = 0xBC },
+]
+
+[[section]]
+name = "..ovl_En_Door"
+rom = 0xCE0BF0
+vram = 0x80866800
+size = 0x13C0
+relocs = []
+functions = [
+    { name = "func_80866A5C", vram = 0x80866A5C, size = 0xC4 },
+    { name = "func_80866B20", vram = 0x80866B20, size = 0x474 },
+]
+
+[[section]]
+name = "..ovl_En_Box"
+rom = 0xCE1FB0
+vram = 0x80867BD0
+size = 0x21C0
+relocs = []
+functions = [
+    { name = "EnBox_ClipToGround", vram = 0x8086800C, size = 0xA0 },
+    { name = "EnBox_Open", vram = 0x80869020, size = 0x2C0 },
+    { name = "EnBox_WaitOpen", vram = 0x80868CC8, size = 0x358 },
+]
+
+[[section]]
+name = "..ovl_Door_Shutter"
+rom = 0xD1AB00
+vram = 0x808A08F0
+size = 0x1BE0
+relocs = []
+functions = [
+    { name = "DoorShutter_SetupType", vram = 0x808A0D0C, size = 0x84 },
+    { name = "func_808A0F88", vram = 0x808A0F88, size = 0xF8 },
+    { name = "func_808A1080", vram = 0x808A1080, size = 0x10 },
+    { name = "func_808A1090", vram = 0x808A1090, size = 0x1F8 },
+    { name = "func_808A1548", vram = 0x808A1548, size = 0xD0 },
+    { name = "func_808A1618", vram = 0x808A1618, size = 0x6C },
+]
+
+[[section]]
+name = "..ovl_Bg_F40_Flift"
+rom = 0xD51720
+vram = 0x808D7550
+size = 0x380
+relocs = []
+functions = [
+    { name = "func_808D75F0", vram = 0x808D75F0, size = 0x124 },
+    { name = "func_808D7714", vram = 0x808D7714, size = 0xA4 },
+]
+
+[[section]]
+name = "..ovl_Obj_Oshihiki"
+rom = 0xD8A370
+vram = 0x80917290
+size = 0x18B0
+relocs = []
+functions = [
+    { name = "ObjOshihiki_OnScene", vram = 0x80917FC0, size = 0x108 },
+    { name = "ObjOshihiki_SetGround", vram = 0x80917AEC, size = 0x58 },
+    { name = "ObjOshihiki_SetupOnScene", vram = 0x80917F88, size = 0x38 },
+]
+
+[[section]]
+name = "..ovl_Obj_Switch"
+rom = 0xDADA60
+vram = 0x8093ABD0
+size = 0x27E0
+relocs = []
+functions = [
+    { name = "ObjSwitch_CrystalSwitchOff", vram = 0x8093BF70, size = 0x134 },
+    { name = "ObjSwitch_CrystalSwitchOn", vram = 0x8093C15C, size = 0xE0 },
+    { name = "ObjSwitch_EyeSwitchClosed", vram = 0x8093BE2C, size = 0xC4 },
+    { name = "ObjSwitch_EyeSwitchOpen", vram = 0x8093BD4C, size = 0x60 },
+    { name = "ObjSwitch_FloorSwitchDown", vram = 0x8093B9E4, size = 0x178 },
+    { name = "ObjSwitch_FloorSwitchRiseUp", vram = 0x8093BB70, size = 0x60 },
+    { name = "ObjSwitch_FloorSwitchRiseUpInit", vram = 0x8093BB5C, size = 0x14 },
+    { name = "ObjSwitch_FloorSwitchUp", vram = 0x8093B710, size = 0x21C },
+    { name = "ObjSwitch_LargeFloorSwitchDown", vram = 0x8093C488, size = 0xFC },
+    { name = "ObjSwitch_LargeFloorSwitchRiseUp", vram = 0x8093C598, size = 0x64 },
+    { name = "ObjSwitch_LargeFloorSwitchRiseUpInit", vram = 0x8093C584, size = 0x14 },
+    { name = "ObjSwitch_LargeFloorSwitchUp", vram = 0x8093C2D4, size = 0xF4 },
+    { name = "ObjSwitch_TryPlayCutscene", vram = 0x8093B668, size = 0x8C },
+]
+
+[[section]]
+name = "..ovl_En_Gakufu"
+rom = 0xF61C70
+vram = 0x80AFC960
+size = 0xA20
+relocs = []
+functions = [
+    { name = "EnGakufu_Init", vram = 0x80AFCA94, size = 0xD0 },
+]

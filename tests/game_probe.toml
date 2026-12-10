@@ -1,0 +1,225 @@
+# SPDX-FileCopyrightText: 2026 PSala
+# SPDX-License-Identifier: GPL-3.0-only
+
+[manifest]
+id = "polsala_save_anywhere_game_probe"
+version = "1.0.0"
+display_name = "Save Anywhere Gameplay Probe"
+description = "Local isolated test scenarios for the Save Anywhere integration harness."
+short_description = "Local gameplay test scenarios."
+authors = ["polsala"]
+game_id = "mm"
+minimum_recomp_version = "1.2.2"
+dependencies = ["polsala_save_anywhere:0.1.1"]
+
+[inputs]
+elf_path = "@BUILD@/game_probe.elf"
+mod_filename = "save_anywhere_game_probe"
+func_reference_syms_file = "@SYMS@/mm.us.rev1.syms.toml"
+data_reference_syms_files = ["@SYMS@/mm.us.rev1.datasyms.toml"]
+
+[[manifest.config_options]]
+id = "entrance"
+name = "Entrance"
+description = "Encoded vanilla entrance."
+type = "Number"
+min = 0
+max = 65535
+step = 1
+default = 0
+
+[[manifest.config_options]]
+id = "form"
+name = "Player form"
+description = "Original form enum."
+type = "Number"
+min = 1
+max = 4
+step = 1
+default = 4
+
+[[manifest.config_options]]
+id = "day"
+name = "Day"
+description = "Day for the target scene."
+type = "Number"
+min = 1
+max = 3
+step = 1
+default = 1
+
+[[manifest.config_options]]
+id = "clock"
+name = "Clock"
+description = "Internal clock tick."
+type = "Number"
+min = 0
+max = 65535
+step = 1
+default = 32768
+
+[[manifest.config_options]]
+id = "slow"
+name = "Inverted time"
+description = "Enable the inverted clock offset."
+type = "Enum"
+options = ["Off", "On"]
+default = "Off"
+
+[[manifest.config_options]]
+id = "hot_water"
+name = "Hot spring water"
+description = "Start the native hot spring water countdown for the first bottle."
+type = "Enum"
+options = ["Off", "On"]
+default = "Off"
+
+[[manifest.config_options]]
+id = "fail_restore"
+name = "Force recovery screen"
+description = "Reject test participant state during target and rollback attempts."
+type = "Enum"
+options = ["Off", "On", "Twice"]
+default = "Off"
+
+[[manifest.config_options]]
+id = "fixed_pickup"
+name = "Fixed pickup fixture"
+description = "Replay a Termina Field rupee or a stock small key in a Woodfall fixture."
+type = "Enum"
+options = ["Off", "Rupee", "Small key"]
+default = "Off"
+
+[[manifest.config_options]]
+id = "floor_switch_type"
+name = "Floor switch type"
+description = "Stock switch type plus one, or zero to select any eligible floor switch."
+type = "Number"
+min = 0
+max = 6
+step = 1
+default = 0
+
+[[manifest.config_options]]
+id = "floor_switch_resettable"
+name = "Resettable floor switch"
+description = "Select only a floor switch with the stock reset subtype."
+type = "Enum"
+options = ["Off", "On"]
+default = "Off"
+
+[[manifest.config_options]]
+id = "exclude_shutter_room"
+name = "Skip obstructed shutter"
+description = "Destination room plus one, or zero to try all stock shutters."
+type = "Number"
+min = 0
+max = 64
+step = 1
+default = 0
+
+[[manifest.config_options]]
+id = "attempt_flash"
+name = "Attempt unsafe native autosave"
+description = "Call the stock native autosave while a checkpoint restore is unresolved."
+type = "Enum"
+options = ["Off", "On"]
+default = "Off"
+
+[[manifest.config_options]]
+id = "chest_fixture"
+name = "Chest fixture"
+description = "Prepare the specified treasure flag, plus one, as unopened in the disposable target scene."
+type = "Number"
+min = 0
+max = 32
+step = 1
+default = 0
+
+[[manifest.config_options]]
+id = "floor_switch"
+name = "Floor switch test"
+description = "Use the interaction chord to place the player over an unpressed switch."
+type = "Enum"
+options = ["Off", "On"]
+default = "Off"
+
+[[manifest.config_options]]
+id = "countdown"
+name = "HUD draw countdown test"
+description = "Start a stock countdown when the requested entrance settles."
+type = "Enum"
+options = ["Off", "On"]
+default = "Off"
+
+[[manifest.config_options]]
+id = "shutter"
+name = "Dungeon shutter test"
+description = "Use the interaction chord to position Link in front of an unlocked room door."
+type = "Enum"
+options = ["Off", "On"]
+default = "Off"
+
+[[manifest.config_options]]
+id = "key_door"
+name = "Dungeon key test"
+description = "After the first room transition, prepare a locked shutter and give Link one disposable key."
+type = "Enum"
+options = ["Off", "On"]
+default = "Off"
+
+[[manifest.config_options]]
+id = "knob_door"
+name = "Knob door test"
+description = "Position Link at a stock knob door and observe its opening action."
+type = "Enum"
+options = ["Off", "On"]
+default = "Off"
+
+[[manifest.config_options]]
+id = "time_song"
+name = "Time song fixture"
+description = "Equip the ocarina and enable observation of the original time songs."
+type = "Enum"
+options = ["Off", "On"]
+default = "Off"
+
+[[manifest.config_options]]
+id = "owl_save"
+name = "Owl save fixture"
+description = "Prepare the Clock Town owl statue and observe its stock save request."
+type = "Enum"
+options = ["Off", "On"]
+default = "Off"
+
+[[manifest.config_options]]
+id = "participant_update"
+name = "Participant first update"
+description = "Keep the participant state stable, advance it, or reset it once."
+type = "Enum"
+options = ["Stable", "Advance", "Reset"]
+default = "Stable"
+
+[[manifest.config_options]]
+id = "flash_boundary"
+name = "Asynchronous flash test"
+description = "Submit a stock write before admission, during the controlled update, or during required recovery."
+type = "Enum"
+options = ["Off", "Before admission", "First update", "Recovery"]
+default = "Off"
+
+[[manifest.config_options]]
+id = "duplicate_actor"
+name = "Duplicate stock placement"
+description = "Repeat one ordinary chest placement during the first controlled update."
+type = "Enum"
+options = ["Off", "On"]
+default = "Off"
+
+[[manifest.config_options]]
+id = "mechanic"
+name = "Dungeon mechanic"
+description = "Prepare space near a stock crystal, push block, room-clear enemy, or elevator."
+type = "Enum"
+options = ["None", "Crystal", "Block", "Combat", "Lift", "Eye"]
+default = "None"

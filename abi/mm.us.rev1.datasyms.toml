@@ -1,0 +1,28 @@
+# Majora's Mask US rev 1 ABI addresses used by Save Anywhere.
+# See docs/legal.md for provenance.
+
+[[section]]
+name = "..code"
+rom = 0xB3C000
+vram = 0x800A5AC0
+size = 0x13E4E0
+symbols = [
+    { name = "gEquipMasks", vram = 0x801C1DB0 },
+    { name = "gEquipShifts", vram = 0x801C1E00 },
+    { name = "gItemSlots", vram = 0x801C2078 },
+    { name = "gUpgradeCapacities", vram = 0x801C1E0C },
+    { name = "gUpgradeMasks", vram = 0x801C1DC0 },
+    { name = "gUpgradeShifts", vram = 0x801C1E04 },
+    { name = "gWeatherMode", vram = 0x801BDBB0 },
+    { name = "sIsBottleTimerPaused", vram = 0x801BF96C },
+]
+
+[[section]]
+name = "..code.bss"
+vram = 0x801E3FA0
+size = 0x24F00
+symbols = [
+    { name = "gRegEditor", vram = 0x801F3F60 },
+    { name = "gSaveContext", vram = 0x801EF670 },
+    { name = "gSegments", vram = 0x801F8180 },
+]

@@ -1,0 +1,10 @@
+/build/
+/dist/
+/.deps/
+*.z64
+*.n64
+*.v64
+*.mmsave
+*.mmsave.bak
+
+__pycache__/

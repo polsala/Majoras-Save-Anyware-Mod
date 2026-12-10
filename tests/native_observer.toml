@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 PSala
+# SPDX-License-Identifier: GPL-3.0-only
+
+[manifest]
+id = "polsala_save_anywhere_native_observer"
+version = "1.0.0"
+display_name = "Native Save Observer"
+description = "Read-only observation of stock save replays in disposable profiles."
+short_description = "Local native save test observer."
+authors = ["polsala"]
+game_id = "mm"
+minimum_recomp_version = "1.2.2"
+
+[[manifest.config_options]]
+id = "frame_timings"
+name = "Guest frame instrumentation"
+description = "Log the intervals and durations of Play_Main calls for paired Linux measurements."
+type = "Enum"
+options = ["Off", "On"]
+default = "Off"
+
+[inputs]
+elf_path = "@BUILD@/native_observer.elf"
+mod_filename = "save_anywhere_native_observer"
+func_reference_syms_file = "@SYMS@/mm.us.rev1.syms.toml"
+data_reference_syms_files = ["@SYMS@/mm.us.rev1.datasyms.toml"]
