@@ -22,9 +22,35 @@ The workflow rejects invalid versions, downgrades and versions already released.
 
 The same Linux and native Windows jobs used for CI build and verify that exact commit. The Actions artifact contains all three ZIPs, the corresponding source archive, the NRM, both native libraries and the full checksum ledger. After both jobs pass, the publisher verifies the candidate again, creates an annotated tag, uploads the four archives and a public `SHA256SUMS` to a draft, then verifies each upload before marking the release as published and latest. The Thunderstore ZIP is available on GitHub for a separate Thunderstore upload.
 
-If a build or test fails, the release commit can remain on `main`. Retry the same unpublished version after resolving the failure. If upload or publication fails, the tag and draft may remain. Review the publication log, then rerun the failed jobs to use the verified artifacts from the same run. A new dispatch can also resume when `main`, the tag and any draft still match. Leave the draft's commit marker intact while retrying. If a draft has unexpected or conflicting uploaded assets, inspect and resolve them in the draft before retrying. Once a version is tagged, recovery requires that same commit to be the tip of `main`. Coordinate other changes to the branch, tag or draft while publication is in progress.
+If a build or test fails, the release commit can remain on `main`. Retry the same unpublished version after resolving the failure. If upload or publication fails, review the publication log. Rerun the failed jobs for a transient failure when `main` and the annotated tag still match the verified commit. This reuses the candidate from that run. A new dispatch can resume the same release when `main`, the tag and any draft still match. Leave any draft's commit marker intact and resolve unexpected or conflicting assets in the draft before retrying.
 
 Actions must be enabled and repository rules must permit the built-in token to push the release commit, create the release tag and manage releases with `contents: write`. Build jobs use `contents: read`. Keep `main` as the default branch. Releases in a private repository are accessible only to users with repository access. Make the repository public to offer downloads to players without a GitHub account.
+
+### Recover an orphan tag after a publication fix
+
+If publication stopped after pushing `v1.0.0` and the fix requires a new commit, the existing tag will fail the commit identity check. A maintainer can recover the same version if the tag has never had a published release and has no draft.
+
+1. Coordinate with other maintainers and confirm there are no active release runs. With a GitHub account that has push access and `origin` pointing to this repository, list all releases and drafts for `v1.0.0`. Proceed only if the command succeeds with no matches and the failed run confirms publication stopped before draft creation. [GitHub release listing permissions](https://docs.github.com/en/rest/releases/releases#list-releases)
+
+   ```bash
+   gh api 'repos/polsala/Majoras-Save-Anyware-Mod/releases?per_page=100' --paginate \
+     --jq '.[] | select(.tag_name == "v1.0.0") | {id, draft, html_url}'
+   ```
+
+2. Inspect the remote tag. Its peeled `^{}` line must point to the failed run's release commit. Record the object ID on the unpeeled `refs/tags/v1.0.0` line.
+
+   ```bash
+   git ls-remote --tags origin refs/tags/v1.0.0 'refs/tags/v1.0.0^{}'
+   ```
+
+3. Set `orphan_tag_oid` to the verified tag object ID, then delete the orphan tag. The lease checks that the remote tag still has that exact object ID.
+
+   ```bash
+   git push --force-with-lease="refs/tags/v1.0.0:${orphan_tag_oid:?Set the verified tag object ID}" \
+     origin :refs/tags/v1.0.0
+   ```
+
+4. Confirm the remote tag is absent. Push the correction to `main` and use **Run workflow** to dispatch `v1.0.0` again. The new run builds and validates the corrected commit and creates its annotated tag. GitHub reruns use the original run's event SHA and ref. [GitHub Actions reruns](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
 
 ## Build from source
 

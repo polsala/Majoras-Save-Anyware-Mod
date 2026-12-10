@@ -46,7 +46,7 @@ Use `--mechanic Crystal --entrance 0x2600 --scene 22` for a stock Stone Tower cr
 
 Run `python3 tests/check_ci_checkout.py` with PyYAML installed to test the workflow's checkout against loopback-only SHA-1 and SHA-256 Git servers with dummy credentials.
 
-Run `python3 tests/check_release.py` to exercise release preparation, archive checks and publication retries with disposable Git repositories and a mocked GitHub API.
+Run `python3 tests/check_release.py` to exercise release preparation, archive checks and publication retries with disposable Git repositories. The suite also runs the installed GitHub CLI against a loopback HTTP fixture with a dummy token to check JSON and binary transport. Run just those cases with `python3 tests/check_release.py RemoteApiTest`.
 
 Run `--idle-seconds 16` and then the same command with `--without-save-anywhere`, each with a fresh evidence directory and with no other gameplay runs active. The observer records guest-frame intervals and update time. The harness samples process CPU time and RSS. Renderer frame time is a separate measurement.
 

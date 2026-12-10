@@ -65,7 +65,7 @@ class Remote:
         if data is not None:
             command += ["-H", "Content-Type: application/json", "--input", "-"]
         return subprocess.check_output(
-            command, input=json.dumps(data) if data is not None else None,
+            command, input=json.dumps(data).encode("utf-8") if data is not None else None,
             env=os.environ | {"GH_PROMPT_DISABLED": "1"},
         )
 

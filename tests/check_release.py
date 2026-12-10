@@ -1,15 +1,17 @@
 # SPDX-FileCopyrightText: 2026 PSala
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Exercise release preparation, publication retries and archive verification locally."""
+"""Exercise release preparation, GitHub CLI transport and publication locally."""
 
 import contextlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 import tomllib
 import unittest
 from unittest.mock import patch
@@ -18,6 +20,123 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import release
+
+
+class RemoteApiTest(unittest.TestCase):
+    def setUp(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.temp = Path(temp)
+        self.requests = []
+        self.response = (200, "application/json", b"[]")
+        fixture = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def request(self):
+                if self.headers.get("Transfer-Encoding") == "chunked":
+                    # gh streams --input - from the stdin pipe without a known size.
+                    chunks = []
+                    while size := int(self.rfile.readline().strip(), 16):
+                        chunks.append(self.rfile.read(size))
+                        self.rfile.readline()
+                    self.rfile.readline()
+                    body = b"".join(chunks)
+                else:
+                    body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                fixture.requests.append((self.command, self.path, self.headers, body))
+                status, content_type, payload = fixture.response
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.end_headers()
+                self.wfile.write(payload)
+
+            do_GET = do_POST = do_PATCH = request
+
+        server = self.enterContext(HTTPServer(("127.0.0.1", 0), Handler))
+        self.proxy = f"http://127.0.0.1:{server.server_port}"
+        worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(server.shutdown)
+        # gh uses HTTP for github.localhost. Capture its requests with a loopback-only proxy.
+        self.enterContext(patch.dict(os.environ, {
+            "GH_HOST": "github.localhost", "GH_TOKEN": "unit-test-fake-credential", "GH_CONFIG_DIR": temp,
+            "GH_DEBUG": "", "GH_FORCE_TTY": "", "NO_COLOR": "1", "GH_TELEMETRY": "false",
+            "HTTP_PROXY": self.proxy, "HTTPS_PROXY": self.proxy, "NO_PROXY": "",
+            "GITHUB_REPOSITORY": "example/save-anywhere", "GITHUB_SERVER_URL": "https://github.com",
+        }))
+        self.remote = release.Remote()
+
+    def request(self, method, path):
+        [(actual_method, url, headers, body)] = self.requests
+        route = urlsplit(url)
+        self.assertEqual((actual_method, route.path), (method, path))
+        self.assertEqual(headers["X-GitHub-Api-Version"], "2022-11-28")
+        return route, headers, body
+
+    def test_get_has_no_request_body(self):
+        self.assertEqual(self.remote.pages(self.remote.endpoint), [])
+        route, _, body = self.request("GET", f"/{self.remote.endpoint}")
+        self.assertEqual(route.query, "per_page=100")
+        self.assertEqual(body, b"")
+
+    def test_draft_post_sends_utf8_json(self):
+        draft = {"tag_name": "v1.0.0", "target_commitish": "a" * 64, "name": "Save Anywhere v1.0.0",
+                 "body": "Termina — déjà vu 🌙", "draft": True, "prerelease": False, "make_latest": "false"}
+        self.response = (201, "application/json", b'{"id":1,"draft":true}')
+        self.assertEqual(json.loads(self.remote.api(self.remote.endpoint, "--method", "POST", data=draft)),
+                         {"id": 1, "draft": True})
+        _, headers, body = self.request("POST", f"/{self.remote.endpoint}")
+        self.assertEqual(headers["Content-Type"], "application/json")
+        self.assertEqual(json.loads(body.decode("utf-8")), draft)
+
+    def test_publication_patch_sends_utf8_json(self):
+        endpoint = f"{self.remote.endpoint}/1"
+        data = {"draft": False, "make_latest": "true"}
+        self.response = (200, "application/json", b'{"id":1,"draft":false}')
+        self.assertEqual(json.loads(self.remote.api(endpoint, "--method", "PATCH", data=data)),
+                         {"id": 1, "draft": False})
+        _, headers, body = self.request("PATCH", f"/{endpoint}")
+        self.assertEqual(headers["Content-Type"], "application/json")
+        self.assertEqual(json.loads(body.decode("utf-8")), data)
+
+    def test_upload_sends_the_binary_file_as_the_request_body(self):
+        asset = self.temp / "Save Anywhere.zip"
+        payload = b"PK\x00\xff\r\n\x1b[31m"
+        asset.write_bytes(payload)
+        path = f"/{self.remote.endpoint}/1/assets"
+        self.response = (201, "application/json", b'{"id":42}')
+        output = self.remote.api(f"{self.proxy}{path}?name=Save+Anywhere.zip", "--method", "POST", "-H",
+                                 "Content-Type: application/octet-stream", "--input", str(asset))
+        self.assertEqual(json.loads(output), {"id": 42})
+        route, headers, body = self.request("POST", path)
+        self.assertEqual(parse_qs(route.query), {"name": [asset.name]})
+        self.assertEqual(headers["Content-Type"], "application/octet-stream")
+        self.assertEqual(int(headers["Content-Length"]), len(payload))
+        self.assertEqual(body, payload)
+
+    def test_download_returns_binary_bytes(self):
+        endpoint = f"{self.remote.endpoint}/assets/42"
+        payload = b"PK\x00\xff\r\n\x1b[31m"
+        self.response = (200, "application/octet-stream", payload)
+        self.assertEqual(self.remote.api(endpoint, "-H", "Accept: application/octet-stream"), payload)
+        _, headers, body = self.request("GET", f"/{endpoint}")
+        self.assertEqual(headers["Accept"], "application/octet-stream")
+        self.assertEqual(body, b"")
+
+    def test_http_failure_propagates(self):
+        self.response = (422, "application/json", b'{"message":"Validation failed"}')
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            self.remote.api(self.remote.endpoint, "--method", "POST", data={"draft": True})
+        self.assertNotEqual(failure.exception.returncode, 0)
+        self.request("POST", f"/{self.remote.endpoint}")
+
+    def test_subprocess_start_failure_propagates(self):
+        with patch.dict(os.environ, PATH=str(self.temp)), self.assertRaises(FileNotFoundError):
+            self.remote.api(self.remote.endpoint)
+        self.assertEqual(self.requests, [])
 
 
 class FixtureRemote(release.Remote):
