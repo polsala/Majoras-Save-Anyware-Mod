@@ -39,19 +39,19 @@ The usual mod directories are `~/.config/Zelda64Recompiled/mods` on Linux and St
 | Hold **L + Z**, press **D-Pad Up** | Open the save manager |
 | Hold **L + Z**, press **D-Pad Right** | Quick Save |
 | Hold **L + Z**, press **D-Pad Down** | Quick Load |
-| Hold **L + Z**, press **D-Pad Left** | Cancel a deferred save |
+| Hold **L + Z**, press **D-Pad Left** | Cancel a queued save or a load before restoration starts |
 
-Keyboard shortcuts follow the same buttons in Recompiled's **Control Settings**. The manager supports the mouse and regular menu navigation. In the mod configuration you can switch to **L + R**, disable the shortcuts, or change Quick Load confirmation, notifications and automatic checkpoints. Automatic checkpoints are off by default.
+Keyboard shortcuts follow the same buttons in Recompiled's **Control Settings**. On the default keyboard mapping, hold **E + Q** and press **I**, **L**, **K** or **J**. The manager supports the mouse and regular menu navigation. Quick Load confirmation and automatic checkpoints default to off. Enable confirmation in the mod configuration to review the selected Quick Save in a small dialog.
 
 ## How checkpoints work
 
-The mod keeps checkpoint files in a separate directory beside Recompiled's original save file. After a restart, open the **same original file** in Recompiled and reach ordinary gameplay, then choose your checkpoint. Loading replaces any unsaved progress in the current session. The usual Owl Statue, Song of Time and native autosave rules apply once verified gameplay resumes.
+The mod keeps checkpoint files in a separate directory beside Recompiled's original save file. After a restart, open the **same original file** in Recompiled and reach ordinary gameplay, then choose your checkpoint. Loading replaces unsaved progress in the current session. Each restore first verifies and stores a separate native recovery copy. The usual Owl Statue, Song of Time and native autosave rules apply once verified gameplay resumes. Zelda64Recomp 1.2.2 opens many outdoor native autosaves at South Clock Town. [Native save behavior and recovery](docs/compatibility.md#native-save-behavior-and-recovery)
 
-Use **Manage Saves** to edit a slot's name and description, protect it or delete it. Names and descriptions use plain ASCII. If a valid backup is available for a damaged checkpoint, the manager lets you review it before loading.
+Use **Manage Saves** to edit a slot's name and description, protect it or delete it. Names and descriptions use plain ASCII. If the newest Quick Save fails its storage integrity check and a valid previous generation is available, Quick Load uses that generation.
 
 ## Important limitations
 
-Save Anywhere reconstructs logical gameplay state. Camera motion, animations and some actors rebuild when the scene loads. Finish combat, land from a jump or leave the water before saving. Climbing and active cutscenes also defer capture. The manager shows capture eligibility. A deferred save can capture a later moment within ten seconds.
+Save Anywhere reconstructs logical gameplay state. Camera motion, animations and some actors rebuild when the scene loads. Finish combat, land from a jump or leave the water before saving. Climbing and active cutscenes also defer capture. The manager shows capture eligibility. A queued save can capture a later supported frame within three seconds.
 
 See [restoration scope](docs/compatibility.md#restoration-scope) and [actor coverage](docs/actors.md) for the supported states and recovery options.
 

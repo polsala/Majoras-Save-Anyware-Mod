@@ -271,8 +271,10 @@ class ReleaseTest(unittest.TestCase):
                 self.assertEqual(release.git("rev-parse", "HEAD"), commit)
 
     def test_patch_minor_major_preparation_and_fallback_commit_notes(self):
+        files = {path: (ROOT / path).read_bytes() for path in ("mod.toml", "scripts/dependencies.lock")}
+        files["CHANGELOG.md"] = b"# Changelog\n\n## 1.0.0\n\n- Original entries.\n"
         for tag in ("v1.0.1", "v1.1.0", "v2.0.0"):
-            with self.subTest(tag=tag), repository() as (remote, output):
+            with self.subTest(tag=tag), repository(files=files) as (remote, output):
                 history = release.CHANGELOG.read_text()
                 original = tomllib.loads(release.MANIFEST.read_text())
                 release.git(*release.BOT, "tag", "-am", "initial", "v1.0.0")

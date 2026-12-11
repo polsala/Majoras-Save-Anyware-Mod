@@ -27,6 +27,7 @@ struct Work {
     SaCommand command;
     std::filesystem::path original;
     std::unique_ptr<sa::Wire> wire;
+    sa::Bytes flash;
     std::atomic<bool> complete{false};
 };
 
@@ -41,7 +42,7 @@ DWORD WINAPI process_job(void* input) {
         std::unique_ptr<ThreadStart> start(static_cast<ThreadStart*>(input));
         module = start->module;
         auto& work = *start->work;
-        sa::execute(work.command, work.original, *work.wire);
+        sa::execute(work.command, work.original, *work.wire, work.flash);
         work.complete.store(true, std::memory_order_release);
     }
     // The last module reference can be dropped here. No destructor waits under the loader lock.
@@ -59,11 +60,12 @@ struct Pending {
 
     bool busy() const { return bool(work); }
 
-    bool start(SaCommand command, std::filesystem::path original, std::unique_ptr<sa::Wire> wire) {
+    bool start(SaCommand command, std::filesystem::path original, std::unique_ptr<sa::Wire> wire, sa::Bytes flash) {
         auto next = std::make_shared<Work>();
         next->command = command;
         next->original = std::move(original);
         next->wire = std::move(wire);
+        next->flash = std::move(flash);
         auto input = std::make_unique<ThreadStart>();
         input->work = next;
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
@@ -95,10 +97,10 @@ struct Pending {
 
     bool busy() const { return response.valid(); }
 
-    bool start(SaCommand command, std::filesystem::path original, std::unique_ptr<sa::Wire> wire) {
+    bool start(SaCommand command, std::filesystem::path original, std::unique_ptr<sa::Wire> wire, sa::Bytes flash) {
         response = std::async(std::launch::async,
-            [command, original = std::move(original), wire = std::move(wire)]() mutable {
-                sa::execute(command, original, *wire);
+            [command, original = std::move(original), wire = std::move(wire), flash = std::move(flash)]() mutable {
+                sa::execute(command, original, *wire, flash);
                 return std::move(wire);
             });
         return true;
@@ -192,7 +194,8 @@ SA_EXPORT void save_anywhere_storage(uint8_t* rdram, recomp_context* ctx) {
             return;
         }
         const unsigned path_size = read_word(rdram, address, SA_PATH_SIZE);
-        if (command < SA_LIST || command > SA_DELETE || path_size < 2 || path_size > SA_PATH_MAX ||
+        if ((command != SA_NATIVE_BACKUP && (command < SA_LIST || command > SA_DELETE)) ||
+            path_size < 2 || path_size > SA_PATH_MAX ||
             !mapped(path, path_size)) {
             return;
         }
@@ -204,7 +207,19 @@ SA_EXPORT void save_anywhere_storage(uint8_t* rdram, recomp_context* ctx) {
         for (unsigned i = 0; i < SA_WIRE_SIZE; ++i) {
             (*wire)[i] = MEM_BU(i, address);
         }
-        if (!pending.start(static_cast<SaCommand>(command), std::move(original), std::move(wire))) {
+        sa::Bytes flash;
+        if (command == SA_NATIVE_BACKUP) {
+            const auto buffer = static_cast<gpr>(static_cast<int64_t>(
+                static_cast<int32_t>(sa_get(wire->data() + SA_DATA, 4))));
+            if (!mapped(buffer, SA_FLASH_SIZE)) {
+                return;
+            }
+            flash.resize(SA_FLASH_SIZE);
+            for (unsigned i = 0; i < SA_FLASH_SIZE; ++i) {
+                flash[i] = MEM_BU(i, buffer);
+            }
+        }
+        if (!pending.start(static_cast<SaCommand>(command), std::move(original), std::move(wire), std::move(flash))) {
             ctx->r2 = SA_IO;
             return;
         }
