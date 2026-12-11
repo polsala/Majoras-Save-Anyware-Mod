@@ -11,7 +11,6 @@
 #endif
 
 RECOMP_IMPORT(".", int save_anywhere_storage(unsigned command, const unsigned char* original, u8* wire));
-RECOMP_IMPORT("*", void recomp_reset_autosave_timer(void));
 
 typedef struct Request {
     SaAction action;
@@ -23,7 +22,7 @@ typedef struct Request {
     u32 listing;
 } Request;
 
-static Request incoming, confirmed, pending_confirmation;
+static Request incoming, confirmed;
 static u8 wire[SA_WIRE_SIZE];
 static u8 rows[SA_NEXT_META * SA_SLOTS];
 static u8 listed_identity[SA_ID_SIZE];
@@ -39,6 +38,7 @@ static SaCommand disk_command;
 static unsigned operation_slot;
 static OSTime operation_start;
 static OSTime wait_until;
+static OSTime load_wait_until;
 static OSTime toast_until;
 static OSTime next_auto;
 static unsigned next_auto_slot;
@@ -49,8 +49,14 @@ static u8 defer_expected[8];
 static u8 defer_identity[SA_ID_SIZE];
 static u8 defer_path[SA_PATH_MAX];
 static int waited_to_capture;
-static int keyboard_chord;
-static u16 claimed_shortcut_buttons;
+static u16 claimed_buttons;
+static u16 previous_buttons;
+static u16 pending_modifier;
+static u16 modifier_release;
+static u16 latched_direction;
+static bool ambiguous_directions;
+static bool modal_input;
+static bool read_confirmation;
 static unsigned shortcut_setting;
 static OSTime next_shortcut_check;
 static bool frame_suspended;
@@ -61,6 +67,7 @@ static Input debug_controller_before;
 static Camera* held_cameras[NUM_CAMS];
 static s16 camera_status[NUM_CAMS];
 static SaCheckpoint image;
+static SaCheckpoint decoded_capture;
 static u32 session = 1;
 static u32 next_operation;
 static u32 operation_id;
@@ -76,6 +83,9 @@ unsigned sa_elapsed_us(OSTime start) {
 }
 
 void sa_report(const char* message, bool always) {
+    if (recomp_get_config_u32("diagnostics")) {
+        recomp_printf("[Save Anywhere] %s\n", message);
+    }
     sa_ui_status(message);
     safety_text = NULL;
     if (always || recomp_get_config_u32("notifications") == 0) {
@@ -85,6 +95,9 @@ void sa_report(const char* message, bool always) {
 }
 
 void sa_progress(const char* message) {
+    if (recomp_get_config_u32("diagnostics")) {
+        recomp_printf("[Save Anywhere] %s\n", message);
+    }
     toast_until = 0;
     sa_ui_notify(message);
 }
@@ -122,6 +135,9 @@ static int copy_text(char* destination, unsigned capacity, const char* source) {
 
 void sa_request(SaAction action, unsigned slot, const char* name, const char* description) {
     if (incoming.action) {
+        if (recomp_get_config_u32("diagnostics")) {
+            recomp_printf("[Save Anywhere] skipped action=%u pending_action=%u\n", action, incoming.action);
+        }
         return;
     }
     bzero(&incoming, sizeof(incoming));
@@ -178,15 +194,18 @@ static int start_disk(SaCommand command, unsigned slot) {
         return false;
     }
     if (busy || !sa_identity(wire + SA_ID)) {
+        sa_report("Storage is busy or the original save slot could not be identified.", true);
         return false;
     }
     unsigned char* path = recomp_get_save_file_path();
     if (path == NULL) {
+        sa_report("The runtime did not provide the original save path.", true);
         return false;
     }
     const unsigned length = copy_profile(path, operation_path);
     if (!length) {
         recomp_free(path);
+        sa_report("The original save path is too long.", true);
         return false;
     }
     sa_put(wire + SA_SLOT, 4, slot);
@@ -211,11 +230,15 @@ static int start_disk(SaCommand command, unsigned slot) {
     operation_slot = slot;
     operation_start = osGetTime();
     busy = true;
+    if (recomp_get_config_u32("diagnostics")) {
+        recomp_printf("[Save Anywhere] submitted op=%u session=%u command=%u original_slot=%u checkpoint_slot=%u\n",
+                      operation_id, operation_session, command, operation_identity[0], slot);
+    }
     return true;
 }
 
 static void update_listing(void) {
-    if (!busy && refresh && sa_ui_visible()) {
+    if (!busy && !load_wait_until && refresh && sa_ui_visible() && !confirmed.action) {
         refresh = false;
         start_disk(SA_LIST, 0);
     }
@@ -281,7 +304,8 @@ static void capture(PlayState* play, unsigned slot, const u8* expected) {
     const OSTime serial_start = osGetTime();
     const int size = sa_checkpoint_codec(&image, wire + SA_DATA, SA_PAYLOAD_MAX, false);
     const unsigned encode_us = sa_elapsed_us(serial_start);
-    if (size == 0) {
+    if (size == 0 || !sa_checkpoint_codec(&decoded_capture, wire + SA_DATA, size, true) ||
+        !sa_checkpoint_valid(&decoded_capture)) {
         report_status(SA_INVALID);
         return;
     }
@@ -299,7 +323,7 @@ static void capture(PlayState* play, unsigned slot, const u8* expected) {
                           (s32)(image.position.z * 1000.0f), image.world.count, image.world.coverage & SA_WORLD_REBUILD_MASK,
                           p->transformation, image.player_action);
         }
-        sa_ui_status(waited_to_capture ? "Writing checkpoint from the next supported frame…" : "Writing checkpoint…");
+        sa_progress(waited_to_capture ? "Saving checkpoint from a later supported frame…" : "Saving checkpoint…");
     }
 }
 
@@ -319,6 +343,9 @@ static void poll_disk(PlayState* play) {
     }
     busy = false;
     if (operation_session != session) {
+        if (recomp_get_config_u32("diagnostics")) {
+            recomp_printf("[Save Anywhere] discarded op=%u after gameplay changed\n", operation_id);
+        }
         return;
     }
     u8 identity[SA_ID_SIZE];
@@ -351,7 +378,11 @@ static void poll_disk(PlayState* play) {
         if (recomp_get_config_u32("diagnostics")) {
             recomp_printf("[Save Anywhere] storage command=%u slot=%u result=%u\n", disk_command, operation_slot, status);
         }
-        report_status(status);
+        if (status == SA_EMPTY && disk_command == SA_READ && operation_slot == SA_QUICK) {
+            sa_report("No Quick Save available.", true);
+        } else {
+            report_status(status);
+        }
         refresh = true;
         return;
     }
@@ -362,12 +393,6 @@ static void poll_disk(PlayState* play) {
         Lib_MemCpy(listed_path, operation_path, sizeof(listed_path));
         have_listing = true;
         sa_ui_slots(rows, selected);
-        if (pending_confirmation.action) {
-            if (!incoming.action) {
-                incoming = pending_confirmation;
-            }
-            pending_confirmation.action = 0;
-        }
         return;
     }
     if (recomp_get_config_u32("diagnostics")) {
@@ -376,11 +401,26 @@ static void poll_disk(PlayState* play) {
                       sa_get(wire + SA_GENERATION + 4, 4), sa_elapsed_us(operation_start));
     }
     if (disk_command == SA_READ) {
-        if (wire[SA_BACKUP_USED] && sa_get(wire + SA_EXPECTED, 4) == 0 && sa_get(wire + SA_EXPECTED + 4, 4) == 0) {
-            selected = operation_slot;
-            refresh = true;
-            sa_ui_open();
-            sa_report("The primary is unavailable. Review the recovered backup before loading.", true);
+        if (read_confirmation) {
+            bzero(&confirmed, sizeof(confirmed));
+            confirmed.action = SA_UI_QUICK_LOAD;
+            confirmed.slot = SA_QUICK;
+            Lib_MemCpy(confirmed.expected, wire + SA_GENERATION, sizeof(confirmed.expected));
+            sa_ui_confirm(NULL, wire);
+            sa_ui_expire();
+            return;
+        }
+        if (wire[SA_BACKUP_USED] && operation_slot == SA_QUICK) {
+            sa_progress("Loading the previous valid Quick Save…");
+        }
+        const char* reason;
+        if (operation_slot == SA_QUICK && sa_policy(play, &reason) == DEFERRED) {
+            sa_ui_close();
+            load_wait_until = osGetTime() + OS_SEC_TO_CYCLES(3);
+            if (recomp_get_config_u32("diagnostics")) {
+                recomp_printf("[Save Anywhere] op=%u Quick Load waiting: %s\n", operation_id, reason);
+            }
+            sa_report("Load queued. Finish the interaction or use the cancel shortcut.", true);
             return;
         }
         sa_restore_prepare(play, wire, operation_path, operation_id, session);
@@ -420,22 +460,24 @@ static void schedule_save(PlayState* play, unsigned slot, const u8* expected) {
         return;
     }
     sa_ui_close();
+    waited_to_capture = safety == DEFERRED;
+    if (!waited_to_capture) {
+        capture(play, slot, expected);
+        return;
+    }
     deferred = true;
     defer_session = session;
     defer_slot = slot;
     Lib_MemCpy(defer_expected, (void*)expected, sizeof(defer_expected));
-    waited_to_capture = safety == DEFERRED;
-    wait_until = osGetTime() + OS_USEC_TO_CYCLES(10000000);
-    if (safety == DEFERRED) {
-        sa_report("Save queued for the next supported frame. The checkpoint will capture a later moment.", true);
-    }
+    wait_until = osGetTime() + OS_SEC_TO_CYCLES(3);
+    sa_report("Save queued for a later supported frame. Press the cancel shortcut to stop it.", true);
 }
 
 static void confirm_request(Request* request, const char* question) {
     confirmed = *request;
     confirmed.listing = listing_generation;
     sa_ui_open();
-    sa_ui_confirm(question);
+    sa_ui_confirm(question, NULL);
 }
 
 static int valid_listing(void) {
@@ -452,8 +494,9 @@ static void handle_request(PlayState* play) {
     incoming.action = 0;
     int accepted = request.action == SA_UI_CONFIRM;
     if (request.action == SA_UI_CLOSE || request.action == SA_UI_CANCEL) {
+        const bool canceled = deferred || load_wait_until || confirmed.action || (busy && disk_command == SA_READ);
         deferred = false;
-        pending_confirmation.action = 0;
+        load_wait_until = 0;
         if (busy && disk_command == SA_READ) {
             operation_abandoned = true;
         }
@@ -461,6 +504,10 @@ static void handle_request(PlayState* play) {
         sa_ui_close_confirm();
         if (request.action == SA_UI_CLOSE) {
             sa_ui_close();
+        }
+        if (request.action == SA_UI_CANCEL) {
+            sa_report(canceled ? "Pending checkpoint operation canceled." :
+                                  "No pending checkpoint operation to cancel.", true);
         }
         return;
     }
@@ -483,15 +530,22 @@ static void handle_request(PlayState* play) {
         selected = request.slot;
         return;
     }
-    if (busy || sa_restore_active()) {
+    if (busy || load_wait_until || sa_restore_active()) {
         sa_report("Another checkpoint operation is already in progress.", true);
         return;
     }
-    if (deferred && request.action != SA_UI_LOAD && request.action != SA_UI_QUICK_LOAD) {
+    if (deferred) {
         sa_report("A save is queued. Cancel it before changing another slot.", true);
         return;
     }
-    if (accepted && (request.listing != listing_generation || !valid_listing())) {
+    if (accepted && request.action == SA_UI_QUICK_LOAD &&
+        (!sa_identity(wire + SA_ID) || !same_identity(wire + SA_ID, operation_identity) ||
+         !sa_profile_is(operation_path) || session != operation_session)) {
+        sa_report("The original save changed. Request Quick Load again.", true);
+        return;
+    }
+    if (accepted && request.action != SA_UI_QUICK_LOAD &&
+        (request.listing != listing_generation || !valid_listing())) {
         refresh = true;
         sa_report("The displayed checkpoint changed. Review the current slot and try again.", true);
         return;
@@ -503,20 +557,12 @@ static void handle_request(PlayState* play) {
     const unsigned slot = request.action == SA_UI_QUICK_LOAD || request.action == SA_UI_QUICK_SAVE ?
                           SA_QUICK : request.slot;
     const u8* meta = rows + slot * SA_NEXT_META;
-    const int confirm_quick = request.action == SA_UI_QUICK_LOAD && recomp_get_config_u32("confirm_load") == 0;
-    if (confirm_quick && !accepted && !valid_listing()) {
-        pending_confirmation = request;
-        refresh = true;
-        sa_ui_open();
-        sa_ui_status("Checking the Quick Save slot…");
-        return;
-    }
     if (request.action != SA_UI_QUICK_LOAD && request.action != SA_UI_QUICK_SAVE && !valid_listing()) {
         refresh = true;
         sa_report("Wait for the current file's slots to finish loading.", true);
         return;
     }
-    if (!accepted && request.action != SA_UI_QUICK_SAVE && (request.action != SA_UI_QUICK_LOAD || confirm_quick)) {
+    if (!accepted && request.action != SA_UI_QUICK_SAVE && request.action != SA_UI_QUICK_LOAD) {
         Lib_MemCpy(request.expected, (void*)(meta + SA_GENERATION), sizeof(request.expected));
     }
     if (request.action == SA_UI_SAVE || request.action == SA_UI_QUICK_SAVE) {
@@ -528,15 +574,11 @@ static void handle_request(PlayState* play) {
             schedule_save(play, slot, request.expected);
         }
     } else if (request.action == SA_UI_LOAD || request.action == SA_UI_QUICK_LOAD) {
-        if (!accepted && (request.action == SA_UI_LOAD || confirm_quick)) {
+        if (!accepted && request.action == SA_UI_LOAD) {
             const SaStatus status = sa_get(meta + SA_STATUS, 4);
             if (status != SA_OK) {
                 report_status(status);
                 return;
-            }
-            if (confirm_quick) {
-                selected = SA_QUICK;
-                sa_ui_slots(rows, selected);
             }
             const unsigned world = meta[SA_WORLD];
             const char* question = !(world & SA_WORLD_RECORDED) ?
@@ -550,7 +592,9 @@ static void handle_request(PlayState* play) {
         } else {
             Lib_MemCpy(wire + SA_EXPECTED, request.expected, sizeof(request.expected));
             if (start_disk(SA_READ, slot)) {
-                deferred = false;
+                read_confirmation = request.action == SA_UI_QUICK_LOAD && !accepted &&
+                                    recomp_get_config_u32("confirm_load") == 0;
+                sa_progress(read_confirmation ? "Checking the Quick Save…" : "Loading checkpoint…");
             }
         }
     } else if (request.action == SA_UI_DELETE && !accepted) {
@@ -572,32 +616,82 @@ static void handle_request(PlayState* play) {
 static void handle_input(PlayState* play) {
     Input* input = CONTROLLER1(&play->state);
     const u16 held = input->cur.button;
-    const u16 pressed = input->press.button;
+    const u16 raw_pressed = held & ~previous_buttons;
+    const u16 raw_released = previous_buttons & ~held;
+    previous_buttons = held;
     const OSTime now = osGetTime();
     if (now >= next_shortcut_check) {
         shortcut_setting = recomp_get_config_u32("shortcuts");
         next_shortcut_check = now + OS_SEC_TO_CYCLES(1);
     }
-    const unsigned config = shortcut_setting;
-    const u16 modifier = config == 0 ? BTN_L | BTN_Z : BTN_L | BTN_R;
+    const u16 modifier = shortcut_setting == 0 ? BTN_L | BTN_Z : BTN_L | BTN_R;
     const u16 directions = BTN_DUP | BTN_DRIGHT | BTN_DDOWN | BTN_DLEFT;
-    if (config > 1 || gSaveContext.gameMode != GAMEMODE_NORMAL || sa_ui_visible() || (held & modifier) != modifier) {
-        keyboard_chord = false;
-    } else if (pressed & directions) {
-        if (!keyboard_chord) {
-            sa_request(pressed & BTN_DUP ? SA_UI_REFRESH : pressed & BTN_DRIGHT ? SA_UI_QUICK_SAVE :
-                       pressed & BTN_DDOWN ? SA_UI_QUICK_LOAD : SA_UI_CANCEL, selected, NULL, NULL);
-        }
-        keyboard_chord = true;
-        claimed_shortcut_buttons |= modifier | (pressed & directions);
-    } else {
-        keyboard_chord = false;
+    const u16 direction = held & directions;
+    const bool visible = sa_ui_visible();
+    const bool diagnostics = ((raw_pressed | raw_released) & (BTN_L | BTN_Z | BTN_R | directions)) &&
+                             recomp_get_config_u32("diagnostics");
+    if (diagnostics) {
+        recomp_printf("[Save Anywhere] input held=%04x pressed=%04x released=%04x\n",
+                      held, raw_pressed, raw_released);
     }
-    /* A claimed chord must not turn into held Z targeting or an R shield on the next frame. */
-    input->press.button &= ~claimed_shortcut_buttons;
-    input->cur.button &= ~claimed_shortcut_buttons;
-    input->rel.button &= ~claimed_shortcut_buttons;
-    claimed_shortcut_buttons &= held;
+    if (visible) {
+        modal_input = true;
+        pending_modifier = modifier_release = 0;
+        return;
+    }
+    if (modal_input) {
+        /* Recomp reports neutral input while the modal captures it. Consume
+         * buttons still down when the game sees the device again. */
+        claimed_buttons |= held;
+        latched_direction = direction;
+        ambiguous_directions = direction && (direction & (direction - 1));
+        modal_input = false;
+    }
+    latched_direction &= direction;
+    if (!direction) {
+        ambiguous_directions = false;
+    }
+    const bool shortcuts_enabled = shortcut_setting <= 1 && gSaveContext.gameMode == GAMEMODE_NORMAL;
+    const bool paired = shortcuts_enabled && (held & modifier) == modifier;
+    const u16 previous_prefix = pending_modifier;
+    pending_modifier = 0;
+    input->rel.button |= modifier_release;
+    modifier_release = 0;
+    if (paired) {
+        claimed_buttons |= modifier | direction;
+        if (direction && !ambiguous_directions) {
+            if (direction & (direction - 1)) {
+                ambiguous_directions = true;
+                sa_report("Use one D-pad direction per shortcut.", true);
+            } else if (!latched_direction) {
+                latched_direction = direction;
+                const SaAction action = direction == BTN_DUP ? SA_UI_REFRESH : direction == BTN_DRIGHT ? SA_UI_QUICK_SAVE :
+                                        direction == BTN_DDOWN ? SA_UI_QUICK_LOAD : SA_UI_CANCEL;
+                if (diagnostics) {
+                    recomp_printf("[Save Anywhere] shortcut direction=%04x action=%u\n", direction, action);
+                }
+                sa_request(action, selected, NULL, NULL);
+            }
+        }
+    } else {
+        /* Reserve the first modifier for one sample. SDL can deliver the
+         * two modifier edges in consecutive game samples. A solitary tap
+         * still reaches the game with one press and one release. */
+        if (previous_prefix) {
+            input->cur.button |= previous_prefix;
+            input->press.button |= previous_prefix;
+            modifier_release = previous_prefix & ~held;
+            input->rel.button &= ~modifier_release;
+        }
+        if (shortcuts_enabled) {
+            pending_modifier = raw_pressed & modifier & ~claimed_buttons;
+        }
+    }
+    const u16 consumed = claimed_buttons | pending_modifier;
+    input->press.button &= ~consumed;
+    input->cur.button &= ~consumed;
+    input->rel.button &= ~consumed;
+    claimed_buttons &= held;
 }
 
 RECOMP_CALLBACK("*", recomp_on_init)
@@ -636,16 +730,21 @@ void sa_main(PlayState* play) {
         toast_until = 0;
         sa_ui_expire();
     }
+    handle_input(play);
+    if (incoming.action == SA_UI_CANCEL && sa_restore_cancel()) {
+        incoming.action = 0;
+    }
     sa_restore_frame(play, session);
     if (sa_restore_active()) {
         if (incoming.action == SA_UI_RETRY_RECOVERY || incoming.action == SA_UI_RETURN_TITLE) {
             sa_restore_recover(play, session, incoming.action == SA_UI_RETURN_TITLE);
+        } else if (incoming.action) {
+            sa_report("A checkpoint restore is in progress.", true);
         }
         incoming.action = 0;
         return;
     }
     expire_deferred();
-    handle_input(play);
     handle_request(play);
     update_listing();
     if (sa_ui_visible() && !busy && !confirmed.action) {
@@ -661,9 +760,6 @@ void sa_main(PlayState* play) {
 
 RECOMP_CALLBACK("*", recomp_on_play_update)
 void sa_before_update(PlayState* play) {
-    if (sa_restore_active()) {
-        recomp_reset_autosave_timer();
-    }
     if (sa_restore_active()) {
         manager_timer_hold = 0;
     } else if (sa_ui_visible() && play->pauseCtx.state == 0 && play->msgCtx.msgMode == MSGMODE_NONE &&
@@ -723,6 +819,23 @@ void sa_after_update(PlayState* play) {
     // A disk completion can itself start a restore in this callback.
     sa_restore_protect_autosave(play);
     expire_deferred();
+    if (load_wait_until) {
+        u8 identity[SA_ID_SIZE];
+        const char* reason;
+        if (osGetTime() >= load_wait_until) {
+            load_wait_until = 0;
+            sa_report("The queued load expired. Try again when gameplay is ready.", true);
+        } else if (session != operation_session || !sa_identity(identity) ||
+                   !same_identity(identity, operation_identity) || !sa_profile_is(operation_path)) {
+            load_wait_until = 0;
+            sa_report("Load canceled because the original save changed.", true);
+        } else if (sa_policy(play, &reason) != DEFERRED) {
+            load_wait_until = 0;
+            sa_restore_prepare(play, wire, operation_path, operation_id, session);
+            sa_restore_protect_autosave(play);
+        }
+        return;
+    }
     if (sa_restore_active() || busy || sa_ui_visible()) {
         return;
     }
@@ -765,17 +878,23 @@ RECOMP_HOOK("Play_Destroy")
 void sa_on_destroy(GameState* state) {
     ++session;
     sa_restore_destroy(state, session);
+    const bool canceled = deferred || load_wait_until || (busy && disk_command == SA_READ);
+    if (canceled) {
+        sa_report("The pending checkpoint operation was canceled because the scene changed.", true);
+    }
     deferred = false;
-    claimed_shortcut_buttons = 0;
+    load_wait_until = 0;
+    pending_modifier = modifier_release = 0;
     manager_timer_hold = 0;
     incoming.action = 0;
     confirmed.action = 0;
-    pending_confirmation.action = 0;
     have_listing = false;
     refresh = false;
     sa_ui_close_confirm();
-    sa_ui_close();
-    if (toast_until && !sa_restore_active()) {
+    if (!sa_restore_active()) {
+        sa_ui_close();
+    }
+    if (toast_until && !sa_restore_active() && !canceled) {
         sa_ui_expire();
         toast_until = 0;
     }

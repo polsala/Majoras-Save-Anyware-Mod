@@ -93,6 +93,60 @@ static void write(const fs::path& p, const Bytes& content) {
     assert(stream.good());
 }
 
+static void verify_native_recovery(const fs::path& path) {
+    Bytes flash(SA_FLASH_SIZE, 0);
+    auto first = request(0, SA_QUICK);
+    auto second = request(1, SA_QUICK);
+    second[SA_ID + 1] = 'U';
+    for (auto* wire : {&first, &second}) {
+        const unsigned slot = (*wire)[SA_ID];
+        auto* cycle = flash.data() + slot * 0x4000;
+        std::copy_n("ZELDA3", 6, cycle + 0x24);
+        std::copy_n(wire->data() + SA_ID + 1, 8, cycle + 0x2c);
+        unsigned sum = 0;
+        for (const auto* byte = cycle; byte != cycle + 0x100c; ++byte) {
+            sum += *byte;
+        }
+        sa_put(cycle + 0x100a, 2, sum);
+        sa_put(wire->data() + SA_OPERATION, 4, slot + 15);
+        sa_put(wire->data() + SA_SESSION, 4, 3);
+    }
+    write(path, flash);
+    const auto folder = path.parent_path() / "save-anywhere-native-recovery" / path.filename();
+    const auto backup = [&](Wire& wire) {
+        execute(SA_NATIVE_BACKUP, path, wire, flash);
+        return sa_get(wire.data() + SA_STATUS, 4);
+    };
+    auto wrong = request(1, SA_QUICK);
+    assert(backup(wrong) == SA_INCOMPATIBLE);
+    auto temporary = path;
+    temporary += ".temp";
+    write(temporary, flash);
+    assert(backup(first) == SA_NATIVE_UNSETTLED && !fs::exists(folder));
+    assert(fs::remove(temporary));
+
+    auto different = flash;
+    different.back() = 1;
+    write(path, different);
+    assert(backup(first) == SA_NATIVE_UNSETTLED && !fs::exists(folder));
+    write(path, flash);
+    assert(backup(first) == SA_OK && backup(second) == SA_OK && backup(first) == SA_OK);
+    unsigned generations[2] = {};
+    for (const auto& entry : fs::directory_iterator(folder)) {
+        if (entry.path().extension() != ".saflash") {
+            continue;
+        }
+        const auto record = read(entry.path());
+        assert(record.size() == SA_NATIVE_HEADER + SA_FLASH_SIZE &&
+               std::equal(flash.begin(), flash.end(), record.begin() + SA_NATIVE_HEADER));
+        assert(sa_get(record.data() + 20, 4) == crc32(record.data(), record.size()));
+        assert(record[24] < 2 && sa_get(record.data() + 56, 4) == record[24] + 15u);
+        assert(sa_get(record.data() + 60, 4) == 3);
+        ++generations[record[24]];
+    }
+    assert(generations[0] == 2 && generations[1] == 1 && read(path) == flash);
+}
+
 #ifdef SA_STORAGE_TEST
 #ifdef _WIN32
 static void run_windows_child(const fs::path& original, const std::wstring& arguments, DWORD status) {
@@ -403,6 +457,7 @@ int main(int argc, char**) {
     fs::create_directory_symlink(test.path, test.path / "linked");
     assert(run(SA_LIST, test.path / "linked" / original.filename(), special) == SA_IO);
 #endif
+    verify_native_recovery(test.path / "native.bin");
     const unsigned cycles = argc > 1 ? 10000 : 250;
     const auto start = std::chrono::steady_clock::now();
     std::vector<double> samples;

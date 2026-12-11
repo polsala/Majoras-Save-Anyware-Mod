@@ -12,6 +12,7 @@
 #include <memory>
 #include <stdexcept>
 #include <system_error>
+#include <thread>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -320,7 +321,10 @@ private:
 
 enum class ReadResult { ok, missing, invalid, io };
 
-ReadResult read_file(const Directory& dir, const fs::path& name, Bytes& out, bool only_tombstone = false) {
+ReadResult read_file(const Directory& dir, const fs::path& name, Bytes& out, bool only_tombstone = false,
+                     size_t exact_size = 0) {
+    const size_t minimum = exact_size ? exact_size : size_t{SA_HEADER};
+    const size_t maximum = exact_size ? exact_size : size_t{only_tombstone ? SA_HEADER : SA_FILE_MAX};
 #ifdef _WIN32
     HANDLE file = CreateFileW(dir.file(name).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
                               nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
@@ -333,8 +337,8 @@ ReadResult read_file(const Directory& dir, const fs::path& name, Bytes& out, boo
     const bool sized = GetFileInformationByHandle(file, &info) && GetFileSizeEx(file, &size);
     const bool regular = sized && GetFileType(file) == FILE_TYPE_DISK && info.nNumberOfLinks == 1 &&
                          !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
-    const bool bounded = regular && size.QuadPart >= SA_HEADER &&
-                         size.QuadPart <= (only_tombstone ? SA_HEADER : SA_FILE_MAX);
+    const bool bounded = regular && size.QuadPart >= static_cast<LONGLONG>(minimum) &&
+                         size.QuadPart <= static_cast<LONGLONG>(maximum);
     if (bounded) {
         out.resize(static_cast<size_t>(size.QuadPart));
     }
@@ -352,7 +356,7 @@ ReadResult read_file(const Directory& dir, const fs::path& name, Bytes& out, boo
         close(fd);
         return ReadResult::io;
     }
-    if (info.st_size < SA_HEADER || info.st_size > (only_tombstone ? SA_HEADER : SA_FILE_MAX)) {
+    if (info.st_size < static_cast<off_t>(minimum) || info.st_size > static_cast<off_t>(maximum)) {
         close(fd);
         return ReadResult::invalid;
     }
@@ -361,17 +365,17 @@ ReadResult read_file(const Directory& dir, const fs::path& name, Bytes& out, boo
         close(fd);
         return ReadResult::io;
     }
-    std::array<uint8_t, SA_FILE_MAX + 1> buffer{};
-    const size_t count = fread(buffer.data(), 1, buffer.size(), file);
+    out.resize(maximum + 1);
+    const size_t count = fread(out.data(), 1, out.size(), file);
     const bool failed = ferror(file);
     fclose(file);
     if (failed) {
         return ReadResult::io;
     }
-    if (count < SA_HEADER || count > SA_FILE_MAX) {
+    if (count < minimum || count > maximum) {
         return ReadResult::invalid;
     }
-    out.assign(buffer.begin(), buffer.begin() + count);
+    out.resize(count);
     return ReadResult::ok;
 #endif
 }
@@ -409,7 +413,7 @@ bool stage(const Directory& dir, const fs::path& temp, const Bytes& data) {
     ok = fclose(file) == 0 && ok;
 #endif
     Bytes check;
-    return ok && read_file(dir, temp, check) == ReadResult::ok && check == data;
+    return ok && read_file(dir, temp, check, false, data.size()) == ReadResult::ok && check == data;
 }
 
 bool replace(const Directory& dir, const fs::path& from, const fs::path& to) {
@@ -456,6 +460,117 @@ void open_slots(Directory& directory, const fs::path& original, const Identity& 
 fs::path suffix(fs::path path, const char* value) {
     path += value;
     return path;
+}
+
+bool absent(const Directory& dir, const fs::path& name) {
+#ifdef _WIN32
+    return GetFileAttributesW(dir.file(name).c_str()) == INVALID_FILE_ATTRIBUTES &&
+           GetLastError() == ERROR_FILE_NOT_FOUND;
+#else
+    struct stat status{};
+    return fstatat(dir.fd(), name.c_str(), &status, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT;
+#endif
+}
+
+bool publish_recovery(const Directory& dir, const fs::path& from, const fs::path& to) {
+#ifdef _WIN32
+    return MoveFileExW(dir.file(from).c_str(), dir.file(to).c_str(), MOVEFILE_WRITE_THROUGH);
+#else
+    if (linkat(dir.fd(), from.c_str(), dir.fd(), to.c_str(), 0) != 0) {
+        return false;
+    }
+    return unlinkat(dir.fd(), from.c_str(), 0) == 0 && dir.sync();
+#endif
+}
+
+// Layout from z_sram_NES.c and z64save.h at the pinned revision. For new-cycle
+// records the checksum covers Save. Owl saves and autosaves cover the
+// SaveContext prefix ending just before fileNum.
+bool native_record(const uint8_t* record, const Identity& identity, bool owl) {
+    constexpr size_t checksum_offset = 0x100a;
+    if (!std::equal(record + 0x24, record + 0x2a, "ZELDA3") ||
+        !std::equal(record + 0x2c, record + 0x34, identity.begin() + 1) ||
+        !std::equal(record + 0xfec, record + 0x1000, identity.begin() + 9) ||
+        (owl ? record[0x23] != 1 && record[0x23] != 2 : record[0x23] != 0)) {
+        return false;
+    }
+    uint32_t sum = 0;
+    const size_t size = owl ? 0x3ca0 : 0x100c;
+    for (size_t i = 0; i < size; ++i) {
+        sum += record[i];
+    }
+    sum -= record[checksum_offset] + record[checksum_offset + 1];
+    return (sum & 0xffff) == sa_get(record + checksum_offset, 2);
+}
+
+SaStatus back_up_native(const fs::path& original, const Identity& identity, Wire& wire, const Bytes& flash) {
+    if (flash.size() != SA_FLASH_SIZE) {
+        return SA_INVALID;
+    }
+    const auto* cycle = flash.data() + identity.front() * 0x4000;
+    const auto* owl = flash.data() + 0x8000 + identity.front() * 0x8000;
+    if (!native_record(cycle, identity, false) && !native_record(cycle + 0x2000, identity, false) &&
+        !native_record(owl, identity, true) && !native_record(owl + 0x4000, identity, true)) {
+        return SA_INCOMPATIBLE;
+    }
+    Directory directory(original.parent_path());
+    const auto filename = original.filename();
+    const auto temporary = suffix(filename, ".temp");
+    // The guest has closed write admission and captured the authoritative
+    // FlashROM buffer. The runtime keeps .temp present through both host copies.
+    // A matching primary with no .temp proves the captured image is committed.
+    // A queued write of identical bytes cannot change the image we back up.
+    Bytes disk;
+    bool matched = false;
+    for (unsigned attempt = 0; attempt < 20; ++attempt) {
+        if (absent(directory, temporary) &&
+            read_file(directory, filename, disk, false, SA_FLASH_SIZE) == ReadResult::ok &&
+            disk == flash && absent(directory, temporary)) {
+            matched = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    }
+    if (!matched) {
+        return SA_NATIVE_UNSETTLED;
+    }
+
+    directory.child("save-anywhere-native-recovery");
+    directory.child(filename);
+    Lock lock(directory);
+    if (!lock) {
+        return SA_IO;
+    }
+    Bytes record(SA_NATIVE_HEADER + SA_FLASH_SIZE, 0);
+    auto* out = record.data();
+    std::copy_n("SANATIVE", 8, out);
+    sa_put(out + 8, 2, 1);
+    sa_put(out + 10, 2, SA_NATIVE_HEADER);
+    sa_put(out + 12, 4, SA_RUNTIME);
+    sa_put(out + 16, 4, SA_FLASH_SIZE);
+    std::copy(identity.begin(), identity.end(), out + 24);
+    sa_put(out + 56, 4, sa_get(wire.data() + SA_OPERATION, 4));
+    sa_put(out + 60, 4, sa_get(wire.data() + SA_SESSION, 4));
+    std::copy_n(wire.data() + SA_GENERATION, 8, out + 64);
+    std::random_device random;
+    const uint64_t random_id = (uint64_t(random()) << 32) | random();
+    const uint64_t id = random_id ? random_id : 1;
+    store64(out + 72, id);
+    store64(out + 80, std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+    std::copy(flash.begin(), flash.end(), out + SA_NATIVE_HEADER);
+    sa_put(out + checksum, 4, crc32(out, record.size()));
+    const auto name = std::to_string(id) + ".saflash";
+    const auto temp = suffix(name, ".tmp");
+    if (!stage(directory, temp, record) || !publish_recovery(directory, temp, name)) {
+        return SA_IO;
+    }
+    Bytes check;
+    if (read_file(directory, name, check, false, record.size()) != ReadResult::ok || check != record) {
+        return SA_IO;
+    }
+    store64(wire.data() + SA_GENERATION, id);
+    return SA_OK;
 }
 
 SaStatus checked_read(const Directory& dir, const fs::path& path, const Identity& identity, unsigned slot, Bytes& data, bool only_tombstone = false) {
@@ -646,7 +761,11 @@ SaStatus transact(const Directory& dir, const fs::path& path, const Identity& id
         return SA_COMMIT_UNCERTAIN;
     }
     reached(Boundary::primary_synced);
-    export_meta(wire.data(), Slot{data, SA_OK, false});
+    Bytes committed;
+    if (checked_read(dir, path, identity, slot, committed) != SA_OK || committed != data) {
+        return SA_COMMIT_UNCERTAIN;
+    }
+    export_meta(wire.data(), Slot{std::move(committed), SA_OK, false});
     return command == SA_DELETE ? SA_EMPTY : SA_OK;
 }
 }
@@ -703,13 +822,17 @@ SaStatus inspect(const Bytes& data, const Identity& identity, unsigned slot) {
         ? inspect_sections(in + SA_HEADER, data.size() - SA_HEADER, in[fidelity]) : SA_CORRUPT;
 }
 
-void execute(SaCommand command, const fs::path& original, Wire& wire) {
+void execute(SaCommand command, const fs::path& original, Wire& wire, const Bytes& flash) {
     const unsigned slot = sa_get(wire.data() + SA_SLOT, 4);
     auto status = SA_IO;
     try {
         Identity identity{};
         std::copy_n(wire.data() + SA_ID, identity.size(), identity.begin());
         validate_original(original, identity);
+        if (command == SA_NATIVE_BACKUP) {
+            sa_put(wire.data() + SA_STATUS, 4, back_up_native(original, identity, wire, flash));
+            return;
+        }
         Directory directory(original.parent_path());
         open_slots(directory, original, identity);
         Lock lock(directory);

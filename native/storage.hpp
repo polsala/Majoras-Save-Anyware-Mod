@@ -22,7 +22,7 @@ void storage_boundary(Boundary boundary);
 
 uint32_t crc32(const uint8_t* data, size_t size);
 SaStatus inspect(const Bytes& data, const Identity& identity, unsigned slot);
-void execute(SaCommand command, const std::filesystem::path& original, Wire& wire);
+void execute(SaCommand command, const std::filesystem::path& original, Wire& wire, const Bytes& flash = {});
 }
 
 #endif

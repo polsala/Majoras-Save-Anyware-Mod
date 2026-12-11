@@ -346,16 +346,20 @@ int main(int argc, char** argv) {
     assert(__builtin_memcmp(&decoded_a, &decoded_b, sizeof(decoded_a)) == 0);
     assert(sa_checkpoint_codec(&decoded_b, second, sizeof(second), false) == 17968);
     assert(__builtin_memcmp(payload, second, 17968) == 0);
-    u8 identity[SA_ID_SIZE] = {0};
-    __builtin_memcpy(identity + 1, "TESTLINK", 8);
     __builtin_memset(&gSaveContext, 0x61, sizeof(gSaveContext));
-    sa_restore_core(&decoded_a, identity);
-    SaCheckpoint snapshot = decoded_a;
-    snapshot.save = gSaveContext.save;
-    __builtin_memset(&gSaveContext, 0xcd, sizeof(gSaveContext));
-    sa_restore_core(&decoded_b, identity);
-    assert(__builtin_memcmp(&snapshot.save, &gSaveContext.save, sizeof(Save)) == 0);
+    __builtin_memcpy(gSaveContext.save.saveInfo.playerData.playerName, "TESTLINK", 8);
+    __builtin_memcpy(gSaveContext.save.saveInfo.playerData.newf, "ZELDA3", 6);
+    gSaveContext.save.isOwlSave = 2;
+    gSaveContext.save.cutsceneIndex = 0xffef;
+    gSaveContext.save.saveInfo.checksum = 0x7755;
+    gSaveContext.save.saveInfo.unk_E5C = 0xa2b4c6d8;
+    sa_restore_core(&decoded_a);
     assert(__builtin_memcmp(gSaveContext.save.saveInfo.playerData.playerName, "TESTLINK", 8) == 0);
+    assert(__builtin_memcmp(gSaveContext.save.saveInfo.playerData.newf, "ZELDA3", 6) == 0);
+    assert(gSaveContext.save.isOwlSave == 2);
+    assert(gSaveContext.save.cutsceneIndex == 0xffef);
+    assert(gSaveContext.save.saveInfo.checksum == 0x7755);
+    assert(gSaveContext.save.saveInfo.unk_E5C == 0xa2b4c6d8);
     assert(gSaveContext.save.saveInfo.inventory.items[SLOT_BOW] == ITEM_NONE);
 
     original.save.saveInfo.inventory.items[SLOT_BOW] = ITEM_MASK_DEKU;
