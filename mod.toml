@@ -3,7 +3,7 @@
 
 [manifest]
 id = "polsala_save_anywhere"
-version = "1.0.0"
+version = "1.0.1"
 display_name = "Save Anywhere"
 description = "Keep independent gameplay checkpoints for grounded exploration. Supported actors are restored and verified. Camera and other actor behavior rebuild with the scene."
 short_description = "Independent gameplay checkpoints for Majora's Mask."

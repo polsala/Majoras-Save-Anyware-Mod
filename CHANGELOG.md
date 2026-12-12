@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.0.1 — 2026-12-12
+
 - Quick Load defaults to a single press. Optional confirmation identifies the Quick Save in a dedicated dialog.
 - Recognize one shortcut per deliberate D-pad press and reject ambiguous directions. Report pending, completed and failed checkpoint operations. A Quick Load can wait briefly for a temporary interaction to finish.
 - During the native-save integrity investigation, removed whole-structure replacement from checkpoint restoration. Restore preserves native identity and metadata, verifies live gameplay over multiple updates and blocks native writes while that state is unresolved.
