@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 #include "sa_game.h"
+#include "recompconfig.h"
 #include "recompui.h"
 #include "recomputils.h"
 #ifndef SA_PRODUCTION_ABI
@@ -12,6 +13,7 @@ enum { UI_SORT = 20, UI_EDIT_FORM, UI_SETTINGS };
 
 static RecompuiContext context;
 static RecompuiResource panel, confirm, confirm_text, status_label, toast;
+static RecompuiResource quick_confirm, quick_confirm_text;
 static RecompuiResource recovery_panel, recovery_detail, retry_button, title_button;
 static RecompuiResource slot_buttons[SA_SLOTS], detail, title, note, input_group, help;
 static RecompuiResource slot_column;
@@ -19,7 +21,7 @@ static RecompuiResource name_input;
 static u8 cached_rows[SA_NEXT_META * SA_SLOTS];
 static unsigned selection;
 static unsigned displayed_slots[SA_SLOTS];
-static int visible, showing_toast, on_screen, sorted, editing, settings, confirming;
+static int visible, showing_toast, on_screen, sorted, editing, settings, confirming, quick_confirming;
 
 static const RecompuiColor shade = { 12, 9, 24, 245 };
 static const RecompuiColor card = { 32, 24, 51, 255 };
@@ -291,6 +293,18 @@ void sa_ui_init(void) {
     button(choices, "Cancel", SA_UI_CANCEL, false);
     recompui_set_display(confirm, DISPLAY_NONE);
 
+    quick_confirm = box(root, FLEX_DIRECTION_COLUMN, 12);
+    recompui_set_width(quick_confirm, 80, UNIT_PERCENT);
+    recompui_set_max_width(quick_confirm, 680, UNIT_DP);
+    recompui_set_padding(quick_confirm, 24, UNIT_DP);
+    recompui_set_background_color(quick_confirm, &shade);
+    recompui_set_border_radius(quick_confirm, 12, UNIT_DP);
+    quick_confirm_text = recompui_create_label(context, quick_confirm, "", LABELSTYLE_NORMAL);
+    choices = box(quick_confirm, FLEX_DIRECTION_ROW, 9);
+    button(choices, "Load Quick Save", SA_UI_CONFIRM, true);
+    button(choices, "Cancel", SA_UI_CANCEL, false);
+    recompui_set_display(quick_confirm, DISPLAY_NONE);
+
     recovery_panel = box(root, FLEX_DIRECTION_COLUMN, 14);
     recompui_set_width(recovery_panel, 84, UNIT_PERCENT);
     recompui_set_max_width(recovery_panel, 820, UNIT_DP);
@@ -336,18 +350,25 @@ static void sync_visibility(void) {
     }
 }
 
-void sa_ui_open(void) {
+static void open_modal(RecompuiResource content) {
     if (!visible) {
         visible = true;
         recompui_open_context(context);
         const RecompuiResource root = recompui_context_root(context);
         recompui_set_background_color(root, &dim);
-        recompui_set_display(panel, DISPLAY_FLEX);
+        recompui_set_display(content, DISPLAY_FLEX);
         recompui_set_context_captures_input(context, true);
         recompui_set_context_captures_mouse(context, true);
         recompui_close_context(context);
         sync_visibility();
     }
+}
+
+void sa_ui_open(void) {
+    if (!visible && recomp_get_config_u32("diagnostics")) {
+        recomp_printf("[Save Anywhere] save manager opened\n");
+    }
+    open_modal(panel);
 }
 
 void sa_ui_close(void) {
@@ -358,6 +379,8 @@ void sa_ui_close(void) {
         recompui_set_background_color(recompui_context_root(context), &transparent);
         recompui_set_display(panel, DISPLAY_NONE);
         recompui_set_display(confirm, DISPLAY_NONE);
+        recompui_set_display(quick_confirm, DISPLAY_NONE);
+        quick_confirming = false;
         confirming = false;
         recompui_set_display(recovery_panel, DISPLAY_NONE);
         recompui_set_context_captures_input(context, false);
@@ -368,7 +391,7 @@ void sa_ui_close(void) {
 }
 
 void sa_ui_recovery(const char* message, bool can_retry, bool can_return) {
-    sa_ui_open();
+    open_modal(recovery_panel);
     recompui_open_context(context);
     recompui_set_display(panel, DISPLAY_NONE);
     recompui_set_text(recovery_detail, message);
@@ -413,8 +436,29 @@ void sa_ui_expire(void) {
     sync_visibility();
 }
 
-void sa_ui_confirm(const char* question) {
+void sa_ui_confirm(const char* question, const u8* quick_metadata) {
     char message[256];
+    if (quick_metadata) {
+        char date[48];
+        format_stamp(sa_get(quick_metadata + SA_STAMP + 4, 4), date);
+        const unsigned minutes = (sa_get(quick_metadata + SA_CLOCK, 2) * 1440u) >> 16;
+        const s16 scene = (s16)sa_get(quick_metadata + SA_SCENE, 2);
+        sprintf(message, "%s\n%s, room %u. Day %u at %02u:%02u\n%s%s\nResume this checkpoint?",
+                slot_name(SA_QUICK, quick_metadata), sa_scene_name(scene), quick_metadata[SA_ROOM],
+                quick_metadata[SA_DAY], minutes / 60, minutes % 60, date,
+                quick_metadata[SA_BACKUP_USED] ? " (previous generation)" : "");
+        sa_ui_close();
+        open_modal(quick_confirm);
+        if (recomp_get_config_u32("diagnostics")) {
+            recomp_printf("[Save Anywhere] Quick Load confirmation snapshot=%08x%08x\n",
+                          sa_get(quick_metadata + SA_GENERATION, 4), sa_get(quick_metadata + SA_GENERATION + 4, 4));
+        }
+        confirming = quick_confirming = true;
+        recompui_open_context(context);
+        recompui_set_text(quick_confirm_text, message);
+        recompui_close_context(context);
+        return;
+    }
     const u8* metadata = cached_rows + selection * SA_NEXT_META;
     sprintf(message, "%s\n%s", slot_name(selection, metadata), question);
     confirming = true;
@@ -425,6 +469,10 @@ void sa_ui_confirm(const char* question) {
 }
 
 void sa_ui_close_confirm(void) {
+    if (quick_confirming) {
+        sa_ui_close();
+        return;
+    }
     confirming = false;
     recompui_open_context(context);
     recompui_set_display(confirm, DISPLAY_NONE);

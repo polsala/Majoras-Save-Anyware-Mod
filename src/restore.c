@@ -15,11 +15,13 @@
 #endif
 
 RECOMP_IMPORT("*", void recomp_reset_autosave_timer(void));
+int save_anywhere_storage(unsigned command, const unsigned char* original, u8* wire);
 void Play_UpdateTransition(PlayState* play);
 void func_80839E74(Player* player, PlayState* play);
 void func_8083A794(Player* player, PlayState* play);
 void func_8083B0E4(PlayState* play, Player* player, s16 yaw);
 s32 SysFlashrom_IsInit(void);
+s32 SysFlashrom_ReadData(void* buffer, u32 page, u32 count);
 s32 SysFlashrom_AwaitResult(void);
 
 /* The two images and their canonical payloads live until the handoff terminates. */
@@ -52,12 +54,17 @@ static struct {
     unsigned simulation_start;
     unsigned actor_updates;
     unsigned time_updates;
+    unsigned stable_updates;
     OSTime bottle_start;
     u16 expected_tick;
     u16 expected_skybox;
     bool retried;
     bool title_dispatch;
 } restore;
+
+static _Alignas(16) u8 flash_snapshot[SA_FLASH_SIZE];
+static u8 backup_wire[SA_WIRE_SIZE];
+static bool backup_pending;
 
 static SaPlayerAction desired_action(const SaCheckpoint* s) {
     return s->player_action ? s->player_action : s->on_foot_movement ? SA_PLAYER_MOVE : SA_PLAYER_STAND;
@@ -73,11 +80,21 @@ static FlashromRequest* refused_request;
 
 RECOMP_HOOK("SysFlashrom_WriteDataAsync")
 void sa_flash_request(u8* buffer, u32 page, u32 count) {
-    if (SysFlashrom_IsInit()) sa_flash_submit(&flash_guard);
+    if (SysFlashrom_IsInit()) {
+        sa_flash_submit(&flash_guard);
+        if (recomp_get_config_u32("diagnostics")) {
+            recomp_printf("[Save Anywhere] native flash admission=%d page=%u count=%u phase=%d\n",
+                          flash_guard.request, page, count, restore.state.phase);
+        }
+    }
 }
 
 RECOMP_HOOK_RETURN("SysFlashrom_AwaitResult")
 void sa_flash_joined(void) {
+    if (flash_guard.request != SA_FLASH_NONE && recomp_get_config_u32("diagnostics")) {
+        recomp_printf("[Save Anywhere] native flash guest completed admission=%d phase=%d\n",
+                      flash_guard.request, restore.state.phase);
+    }
     flash_guard.request = SA_FLASH_NONE;
 }
 
@@ -124,7 +141,6 @@ static const SaCheckpoint* desired(void) {
 
 static void required(const char* stage) {
     recomp_printf("[Save Anywhere] op=%u recovery required at %s\n", restore.operation, stage);
-    recomp_reset_autosave_timer();
     char detail[240];
     sprintf(detail, "Operation %u failed during %s. Check the game console for details.", restore.operation, stage);
     const bool running = restore.owner && restore.owner->state.running && flash_guard.inhibited;
@@ -137,6 +153,21 @@ static unsigned first_difference(const u8* a, const u8* b, unsigned size);
 static int belongs_to_profile(void) {
     u8 identity[SA_ID_SIZE];
     return sa_identity(identity) && first_difference(identity, restore.identity, SA_ID_SIZE) == SA_ID_SIZE && sa_profile_is(restore.profile);
+}
+
+static void abort_backup(const char* reason) {
+    restore.state.phase = SA_RESTORE_IDLE;
+    restore.owner = NULL;
+    flash_guard.inhibited = 0;
+    sa_report(reason, true);
+}
+
+bool sa_restore_cancel(void) {
+    if (restore.state.phase != SA_RESTORE_BACKUP) {
+        return false;
+    }
+    abort_backup("Load canceled before changing gameplay.");
+    return true;
 }
 
 static void start_transition(PlayState* play) {
@@ -161,7 +192,6 @@ static void start_transition(PlayState* play) {
     play->nextEntrance = desired()->save.entrance;
     play->transitionTrigger = TRANS_TRIGGER_START;
     play->transitionMode = TRANS_MODE_INSTANT;
-    recomp_reset_autosave_timer();
     // Run only the transition dispatcher. Its normal caller continues into actor and SRAM updates.
     Play_UpdateTransition(play);
     if (play->state.running) {
@@ -246,8 +276,40 @@ void sa_restore_prepare(PlayState* play, u8* response, const u8* profile, u32 op
                       target->scene, target->room, target->save.time);
     }
     sa_ui_close();
-    sa_progress("Restoring checkpoint…");
-    start_transition(play);
+    if (backup_pending || !sa_flash_begin(&flash_guard)) {
+        if (recomp_get_config_u32("diagnostics") && flash_guard.request == SA_FLASH_ACCEPTED) {
+            recomp_printf("[Save Anywhere] restore admission delayed by outstanding original flash request\n");
+        }
+        sa_report("Load canceled. Wait for the original game save or recovery backup to finish.", true);
+        return;
+    }
+    restore.state.phase = SA_RESTORE_BACKUP;
+    restore.owner = play;
+    restore.deadline = osGetTime() + OS_SEC_TO_CYCLES(3);
+    sa_progress("Protecting the original game save…");
+    // The pinned runtime copies these pages under its save-buffer mutex.
+    // Closed guest admission keeps the memory image stable while the host
+    // verifies that the native file contains the same committed image.
+    if (SysFlashrom_ReadData(flash_snapshot, 0, SA_FLASH_SIZE / 128) != 0) {
+        abort_backup("Load canceled. The original FlashROM could not be read.");
+        return;
+    }
+    Lib_MemCpy(backup_wire + SA_ID, restore.identity, SA_ID_SIZE);
+    Lib_MemCpy(backup_wire + SA_GENERATION, response + SA_GENERATION, 8);
+    unsigned path_size = 1;
+    while (profile[path_size - 1]) {
+        ++path_size;
+    }
+    sa_put(backup_wire + SA_PATH_SIZE, 4, path_size);
+    sa_put(backup_wire + SA_OPERATION, 4, operation);
+    sa_put(backup_wire + SA_SESSION, 4, session);
+    sa_put(backup_wire + SA_PROTOCOL, 4, SA_PROTOCOL_MAGIC);
+    sa_put(backup_wire + SA_DATA, 4, (uintptr_t)flash_snapshot);
+    if (save_anywhere_storage(SA_NATIVE_BACKUP, profile, backup_wire) != SA_OK) {
+        abort_backup("Load canceled. The native recovery backup could not start.");
+        return;
+    }
+    backup_pending = true;
 }
 
 static void release_autosave_guard(GameState* state) {
@@ -259,6 +321,10 @@ static void release_autosave_guard(GameState* state) {
 
 void sa_restore_destroy(GameState* state, u32 session) {
     release_autosave_guard(state);
+    if (restore.state.phase == SA_RESTORE_BACKUP) {
+        abort_backup("Load canceled because gameplay changed before restoration.");
+        return;
+    }
     if (restore.state.phase == SA_RESTORE_TITLE && restore.owner && state == &restore.owner->state &&
         !state->running && gSaveContext.save.entrance == -1) {
         restore.owner = NULL;
@@ -333,9 +399,11 @@ void sa_before_init(PlayState* play) {
     restore.scene_command_depth = 0;
     restore.time_setting_applied = false;
     const SaCheckpoint* s = desired();
-    sa_restore_core(s, restore.identity);
+    sa_restore_core(s);
     sa_restore_bottles(s);
     gSaveContext.nextDayTime = NEXT_TIME_NONE;
+    // The pinned Play_Init treats zero as a normal scene with no entry
+    // cutscene and skips its native load-time entrance rewrites.
     gSaveContext.nextCutsceneIndex = 0;
     gSaveContext.cutsceneTrigger = 0;
     gSaveContext.showTitleCard = false;
@@ -549,10 +617,43 @@ static unsigned first_difference(const u8* a, const u8* b, unsigned size) {
 }
 
 void sa_restore_frame(PlayState* play, u32 session) {
+    if (backup_pending) {
+        const SaStatus result = save_anywhere_storage(SA_POLL, NULL, backup_wire);
+        if (result != SA_BUSY) {
+            backup_pending = false;
+        }
+        if (restore.state.phase == SA_RESTORE_BACKUP) {
+            if (restore.owner != play || session != restore.generation || !belongs_to_profile() ||
+                osGetTime() >= restore.deadline || flash_guard.denied) {
+                abort_backup("Load canceled. The original save could not be isolated for backup.");
+            } else if (result != SA_BUSY) {
+                const SaStatus status = result == SA_OK ? sa_get(backup_wire + SA_STATUS, 4) : result;
+                if (status != SA_OK) {
+                    if (recomp_get_config_u32("diagnostics")) {
+                        recomp_printf("[Save Anywhere] native recovery op=%u failed status=%u\n", restore.operation, status);
+                    }
+                    abort_backup(status == SA_NATIVE_UNSETTLED ?
+                                 "Load canceled. The original save on disk does not match the runtime." :
+                                 status == SA_INCOMPATIBLE ?
+                                 "Load canceled. The selected original save failed recovery validation." :
+                                 "Load canceled. A verified native recovery backup could not be written.");
+                } else {
+                    if (recomp_get_config_u32("diagnostics")) {
+                        recomp_printf("[Save Anywhere] native recovery op=%u slot=%u backup=%08x%08x\n",
+                                      restore.operation, restore.identity[0], sa_get(backup_wire + SA_GENERATION, 4),
+                                      sa_get(backup_wire + SA_GENERATION + 4, 4));
+                    }
+                    restore.state.phase = SA_RESTORE_IDLE;
+                    sa_progress("Restoring checkpoint…");
+                    start_transition(play);
+                }
+            }
+            return;
+        }
+    }
     if (!sa_restore_active()) {
         return;
     }
-    recomp_reset_autosave_timer();
     if (restore.state.phase == SA_RESTORE_REQUIRED) {
         return;
     }
@@ -659,6 +760,7 @@ void sa_restore_frame(PlayState* play, u32 session) {
         return;
     }
     restore.simulation_start = play->gameplayFrames;
+    restore.stable_updates = 0;
     restore.actor_updates = 0;
     restore.time_updates = 0;
     restore.bottle_start = osGetTime();
@@ -693,9 +795,11 @@ void sa_predict_clock_update(PlayState* play, EnvironmentContext* env, PauseCont
                           game_over->state == GAMEOVER_INACTIVE && message->msgMode == MSGMODE_NONE &&
                           play->transitionMode == TRANS_MODE_OFF && play->transitionTrigger == TRANS_TRIGGER_OFF &&
                           CutsceneManager_GetCurrentCsId() == CS_ID_NONE && !Play_InCsMode(play);
-    restore.expected_tick = s->save.time + (advances && s->timeSpeed ? s->timeSpeed + s->save.timeSpeedOffset : 0);
-    restore.expected_skybox = s->skyboxTime < CLOCK_TIME(6, 0) && restore.expected_tick >= CLOCK_TIME(6, 0) &&
-                              restore.expected_tick < CLOCK_TIME(6, 0) + 0x10 ? s->skyboxTime : restore.expected_tick;
+    const u16 previous_skybox = gSaveContext.skyboxTime;
+    restore.expected_tick = gSaveContext.save.time +
+                            (advances && s->timeSpeed ? s->timeSpeed + s->save.timeSpeedOffset : 0);
+    restore.expected_skybox = previous_skybox < CLOCK_TIME(6, 0) && restore.expected_tick >= CLOCK_TIME(6, 0) &&
+                              restore.expected_tick < CLOCK_TIME(6, 0) + 0x10 ? previous_skybox : restore.expected_tick;
 }
 
 static const char* changed_progress(const SaCheckpoint* s) {
@@ -737,7 +841,8 @@ void sa_restore_after_update(PlayState* play) {
     }
     const SaCheckpoint* s = desired();
     u32 failed_participant;
-    if (!sa_participants_verify(play, &s->participants, SA_PARTICIPANT_AFTER_SIMULATION, &failed_participant)) {
+    if (!restore.stable_updates &&
+        !sa_participants_verify(play, &s->participants, SA_PARTICIPANT_AFTER_SIMULATION, &failed_participant)) {
         recomp_printf("[Save Anywhere] participant %08x failed first update verification op=%u\n",
                       failed_participant, restore.operation);
         reject("participating mod state after the first simulation");
@@ -748,6 +853,8 @@ void sa_restore_after_update(PlayState* play) {
     if (flash_guard.denied || restore.actor_updates != 1 || restore.time_updates != 1 ||
         play->gameplayFrames != restore.simulation_start + 1 || !play->state.running ||
         play->sceneId != s->scene || play->roomCtx.curRoom.num != s->room || play->roomCtx.status != 0 ||
+        gSaveContext.save.entrance != s->save.entrance || gSaveContext.respawnFlag != 0 ||
+        gSaveContext.sceneLayer != 0 ||
         play->transitionMode != TRANS_MODE_OFF || play->transitionTrigger != TRANS_TRIGGER_OFF ||
         play->sramCtx.status != 0 || play->csCtx.state != CS_STATE_IDLE ||
         gSaveContext.save.day != s->save.day || gSaveContext.save.eventDayCount != s->save.eventDayCount ||
@@ -768,9 +875,10 @@ void sa_restore_after_update(PlayState* play) {
         (s->dynamic_floor && !support) || p->actor.floorBgId != (support ? support->bgId : BGCHECK_SCENE) ||
         !(p->actor.bgCheckFlags & BGCHECKFLAG_GROUND) ||
         (action != desired_action(s) && action != SA_PLAYER_STAND) ||
-        !(fabsf(p->actor.world.pos.x - s->position.x) <= (s->on_foot_movement ? 20.0f : 1.0f)) ||
-        !(fabsf(p->actor.world.pos.z - s->position.z) <= (s->on_foot_movement ? 20.0f : 1.0f)) ||
-        !(fabsf(p->actor.world.pos.y - s->position.y) <= (s->on_foot_movement ? 12.0f : 2.0f))) {
+        (!restore.stable_updates &&
+         (!(fabsf(p->actor.world.pos.x - s->position.x) <= (s->on_foot_movement ? 20.0f : 1.0f)) ||
+          !(fabsf(p->actor.world.pos.z - s->position.z) <= (s->on_foot_movement ? 20.0f : 1.0f)) ||
+          !(fabsf(p->actor.world.pos.y - s->position.y) <= (s->on_foot_movement ? 12.0f : 2.0f))))) {
         reject("first simulation player or collision");
         return;
     }
@@ -799,7 +907,7 @@ void sa_restore_after_update(PlayState* play) {
             return;
         }
     }
-    if (recomp_get_config_u32("diagnostics")) {
+    if (!restore.stable_updates && recomp_get_config_u32("diagnostics")) {
         recomp_printf("[Save Anywhere] first simulated update op=%u frame=%u tick_before=%u tick_after=%u movement=%u elapsed_us=%u\n",
                       restore.operation, play->gameplayFrames - restore.simulation_start, s->save.time,
                       gSaveContext.save.time, s->on_foot_movement, sa_elapsed_us(restore.started));
@@ -808,9 +916,24 @@ void sa_restore_after_update(PlayState* play) {
         reject("native save requested during verification");
         return;
     }
+    if (++restore.stable_updates < 3) {
+        restore.simulation_start = play->gameplayFrames;
+        restore.actor_updates = restore.time_updates = 0;
+        return;
+    }
     const bool rollback = restore.state.rolling_back;
+    if (!rollback) {
+        // Start a normal autosave interval for the loaded gameplay timeline.
+        recomp_reset_autosave_timer();
+    }
     sa_restore_step(&restore.state, SA_RESTORE_VERIFIED);
     flash_guard.inhibited = 0;
+    if (recomp_get_config_u32("diagnostics")) {
+        recomp_printf("[Save Anywhere] restore completed op=%u scene=%d room=%d position_mm=%d,%d,%d tick=%u frames=%u rollback=%d saved_tick=%u\n",
+                      restore.operation, play->sceneId, play->roomCtx.curRoom.num,
+                      (s32)(p->actor.world.pos.x * 1000), (s32)(p->actor.world.pos.y * 1000),
+                      (s32)(p->actor.world.pos.z * 1000), gSaveContext.save.time, restore.stable_updates, rollback, s->save.time);
+    }
     sa_report(rollback ? "Load failed. Previous position and progress restored and verified in play." :
                         "Checkpoint restored. Position, progress and clock verified in play.", true);
 }
@@ -822,7 +945,6 @@ void sa_restore_protect_autosave(PlayState* play) {
         restore.saved_hud = gSaveContext.hudVisibility;
         restore.hud_owner = play;
         gSaveContext.hudVisibility = HUD_VISIBILITY_IDLE;
-        recomp_reset_autosave_timer();
     }
 }
 

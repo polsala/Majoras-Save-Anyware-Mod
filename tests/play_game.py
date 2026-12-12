@@ -5,6 +5,7 @@
 """Exercise a Linux package against the installed game under a private X server."""
 
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -94,15 +95,16 @@ def install_package(profile, archive, settings=None):
         version = json.loads(nrm.read("mod.json"))["version"]
     (profile / "mod_config" / f"{GAME_ID}.json").write_text(json.dumps({
         "mod_id": GAME_ID, "mod_version": version, "recomp_version": "1.2.2",
-        "storage": {"diagnostics": "On", "confirm_load": "Off", **(settings or {})},
+        "storage": {"diagnostics": "On", **(settings or {})},
     }))
+    return version
 
 
 class ObstructedCapture(RuntimeError):
     pass
 
 
-def committed_capture(game, capture, after=0, move_direction=None, retry_obstruction=False, controller_state=None):
+def committed_capture(game, capture, after=0, move_direction=None, controller_state=None):
     committed = r"storage command=2 slot=4 snapshot=[0-9a-f]{16}"
     if move_direction:
         game.input("windowfocus", game.window, "keydown", move_direction, "sleep", "0.52",
@@ -116,7 +118,7 @@ def committed_capture(game, capture, after=0, move_direction=None, retry_obstruc
         game.pad(controller_state, duration=0.25)
         game.wait_for(committed, after, timeout=6)
     else:
-        game.request("l", committed, after, retry_obstruction=retry_obstruction)
+        game.request("l", committed, after)
     slots = list((game.profile / "saves").rglob("4.mmsave"))
     assert len(slots) == 1
     blob = slots[0].read_bytes()
@@ -130,33 +132,23 @@ def committed_capture(game, capture, after=0, move_direction=None, retry_obstruc
 
 
 def capture_grounded_movement(game, capture):
-    for direction in ("d", "w", "a", "s"):
-        offset = len(game.log.read_text(errors="replace"))
-        try:
-            match, blob = committed_capture(game, capture, offset, move_direction=direction)
-        except ObstructedCapture:
-            continue
-        if dict(symbol_sections(blob))[6][0] == 2:
-            game.key({"d": "a", "a": "d", "w": "s", "s": "w"}[direction], duration="0.60")
-            time.sleep(0.65)
-            return match, blob
-    raise AssertionError("No movement input produced a free grounded movement checkpoint")
+    offset = len(game.log.read_text(errors="replace"))
+    match, blob = committed_capture(game, capture, offset, move_direction="d")
+    assert dict(symbol_sections(blob))[6][0] == 2, "The shortcut did not capture held grounded movement"
+    game.key("a", duration="0.60")
+    time.sleep(0.65)
+    return match, blob
 
 
 def verify_continuation(game, capture, position, original, original_position, clock_moves):
-    for direction in ("d", "a", "w", "s"):
-        offset = len(game.log.read_text(errors="replace"))
-        game.key(direction, duration="0.55")
-        time.sleep(0.7)
-        try:
-            continued, _ = committed_capture(game, capture, offset, retry_obstruction=True)
-        except ObstructedCapture:
-            continue
-        assert continued.groups()[:3] == original.groups()[:3], "Normal gameplay left the checkpoint scene or room"
-        if game.wait_for(position, offset).groups()[:3] != original_position:
-            assert (continued[4] != original[4]) == clock_moves, "The clock disagreed with the saved scene time rate"
-            return continued
-    raise AssertionError("Gameplay could not move away from the restored position in the target room")
+    offset = len(game.log.read_text(errors="replace"))
+    game.key("w" if original[1] == "111" else "d", duration="0.55")
+    time.sleep(0.7)
+    continued, _ = committed_capture(game, capture, offset)
+    assert continued.groups()[:3] == original.groups()[:3], "Normal gameplay left the checkpoint scene or room"
+    assert game.wait_for(position, offset).groups()[:3] != original_position, "Gameplay did not move after restoration"
+    assert (continued[4] != original[4]) == clock_moves, "The clock disagreed with the saved scene time rate"
+    return continued
 
 
 class Game:
@@ -167,6 +159,8 @@ class Game:
         self.process = None
         self.controller_fixture = None
         self.present_log = None
+        self.modifier_keys = ("e", "q")
+        self.shortcut_count = 0
 
     def start(self, name):
         self.log = self.evidence / (name + ".log")
@@ -243,27 +237,20 @@ class Game:
                        check=True, timeout=10)
 
     def chord(self, key):
-        if self.controller_fixture and key in ("i", "k", "l"):
-            self.pad({"i": "manager", "k": "load", "l": "save"}[key])
+        order = self.modifier_keys if self.shortcut_count % 2 == 0 else self.modifier_keys[::-1]
+        self.shortcut_count += 1
+        with (self.evidence / "shortcuts.jsonl").open("a") as log:
+            log.write(json.dumps({"run": self.log.stem, "key": key, "controller": bool(self.controller_fixture),
+                                  "modifier_order": order if not self.controller_fixture else None,
+                                  "log_offset": len(self.log.read_text(errors="replace"))}) + "\n")
+        if self.controller_fixture and key in ("i", "j", "k", "l"):
+            self.pad({"i": "manager", "j": "cancel", "k": "load", "l": "save"}[key])
             return
-        self.input("windowfocus", self.window, "keydown", "e", "q", key,
-                   "sleep", "0.35", "keyup", key, "q", "e")
+        self.input("windowfocus", self.window, "keydown", *order, key,
+                   "sleep", "0.35", "keyup", key, *order[::-1])
 
-    def request(self, key, pattern, after=0, retry_obstruction=False):
-        for _ in range(15):
-            self.chord(key)
-            time.sleep(0.8)
-            if re.search(pattern, self.log.read_text(errors="replace")[after:]):
-                break
-            log = self.log.read_text(errors="replace")[after:]
-            if retry_obstruction and re.search(r"rejected (?:floor|clearance) scene=", log):
-                raise ObstructedCapture("The continuation input ended at an obstructed capture point")
-            if "Waiting for dialogue" in log or "Waiting for the scene" in log:
-                self.key("space")
-                self.key("Shift_L")
-                time.sleep(0.9)
-                if re.search(pattern, self.log.read_text(errors="replace")[after:]):
-                    break
+    def request(self, key, pattern, after=0):
+        self.chord(key)
         return self.wait_for(pattern, after)
 
     def pad(self, state, duration=0.5):
@@ -281,7 +268,10 @@ class Game:
         ready = observation or (r"gameplay initialized scene=" if modded else r"Loaded entrance: -?\d+ in scene: \d+")
         for _ in range(36):
             self.input("windowfocus", self.window, "keydown", "Return", "sleep", "0.35", "keyup", "Return",
-                       "sleep", "0.60", "keydown", "space", "sleep", "0.30", "keyup", "space", "sleep", "0.55")
+                       "sleep", "0.60")
+            if re.search(ready, self.log.read_text(errors="replace")):
+                return
+            self.input("keydown", "space", "sleep", "0.30", "keyup", "space", "sleep", "0.55")
             log = self.log.read_text(errors="replace")
             if re.search(ready, log):
                 return
@@ -608,7 +598,7 @@ class Game:
         self.wait_for(r"stock owl save requested", choice.end())
 
     def restart_without_mods(self, name, observer=None, scene=None, day=None):
-        self.close()
+        self.close_gracefully()
         for mod in (self.profile / "mods").iterdir():
             mod.unlink()
         mods = []
@@ -643,6 +633,37 @@ class Game:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait(timeout=5)
+
+    def close_gracefully(self):
+        x11 = ctypes.CDLL("libX11.so.6")
+        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        x11.XInternAtom.restype = ctypes.c_ulong
+        x11.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_void_p]
+        x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+
+        class Message(ctypes.Structure):
+            _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("sent", ctypes.c_int),
+                        ("display", ctypes.c_void_p), ("window", ctypes.c_ulong), ("message", ctypes.c_ulong),
+                        ("format", ctypes.c_int), ("data", ctypes.c_long * 5)]
+
+        # Send the window manager's normal close event and accept the stock quit prompt.
+        display = x11.XOpenDisplay(None)
+        assert display
+        event = Message(type=33, display=display, window=int(self.window),
+                        message=x11.XInternAtom(display, b"WM_PROTOCOLS", 0), format=32)
+        event.data[0] = x11.XInternAtom(display, b"WM_DELETE_WINDOW", 0)
+        buffer = (ctypes.c_long * 24)()
+        ctypes.memmove(buffer, ctypes.byref(event), ctypes.sizeof(event))
+        try:
+            assert x11.XSendEvent(display, event.window, 0, 0, ctypes.byref(buffer))
+        finally:
+            x11.XCloseDisplay(display)
+        time.sleep(0.7)
+        self.screenshot(self.log.stem + "-quit")
+        self.click(562, 503)
+        assert self.process.wait(timeout=15) == 0
 
 
 def verify_file_lifecycle(game, capture, native_hashes):
@@ -936,20 +957,23 @@ def main():
         verified = r"first simulated update op=\d+ frame=1 tick_before=(\d+) tick_after=\d+ movement=[01]"
         try:
             if args.legacy_package:
-                install_package(profile, args.legacy_package)
+                legacy_version = install_package(profile, args.legacy_package)
                 game.start("legacy")
                 game.load_original(modded=False)
                 time.sleep(4.0)
                 runs["legacy"] = {"before": native_hashes()}
                 old, record = committed_capture(game, capture)
-                assert 6 not in dict(symbol_sections(record)), "The older package produced a modern action section"
-                game.close()
+                assert (6 in dict(symbol_sections(record))) == (legacy_version == "1.0.0"), \
+                    "The checkpoint action section did not match the published format"
+                game.close_gracefully()
                 runs["legacy"]["after"] = native_hashes()
                 install_package(profile, args.package)
                 game.start("upgraded")
                 game.load_original()
+                time.sleep(6)
                 runs["upgraded"] = {"before": native_hashes()}
                 assert game.request("k", verified)[1] == old[4]
+                game.wait_for(r"restore completed .*rollback=0")
                 assert list((profile / "saves").rglob("4.mmsave"))[0].read_bytes() == record
                 print(f"Legacy checkpoint restored without rewriting the slot. Evidence in {evidence}")
                 return
@@ -1005,18 +1029,12 @@ def main():
                 damaged[20] ^= 0x80
                 primary.write_bytes(damaged)
                 offset = len(game.log.read_text(errors="replace"))
-                game.request("k", r"storage command=3 slot=4 snapshot=", offset)
-                time.sleep(2.0)
-                assert "prepared from scene=" not in game.log.read_text(errors="replace")[offset:]
-                game.screenshot("manager-recovered-backup")
-                game.click(820, 451)
-                time.sleep(0.9)
-                game.screenshot("confirm-recovered-backup")
-                game.click(218, 797)
-                assert game.wait_for(verified, offset)[1] == original[4]
+                assert game.request("k", verified, offset)[1] == original[4]
+                assert "save manager opened" not in game.log.read_text(errors="replace")[offset:]
+                game.wait_for("Loading the previous valid Quick Save", offset)
                 assert primary.read_bytes() == damaged and checkpoint_backup.read_bytes() == record
                 verify_continuation(game, capture, position, original, original_position, True)
-                print(f"Backup review and restored gameplay verified. Evidence in {evidence}")
+                print(f"Fallback to the previous valid Quick Save verified. Evidence in {evidence}")
                 return
             if args.knob_door:
                 near = r"positioned near knob placement=(\d+)"
@@ -1130,12 +1148,9 @@ def main():
                 original, blob = capture_grounded_movement(game, capture)
             elif args.turning:
                 committed_capture(game, capture)
-                for direction in ("turn-left", "turn-right", "turn-back"):
-                    offset = len(game.log.read_text(errors="replace"))
-                    original, blob = committed_capture(game, capture, offset, controller_state=direction)
-                    if dict(symbol_sections(blob))[6][0] == 3:
-                        break
-                assert dict(symbol_sections(blob))[6][0] == 3, "No analog input produced a grounded turn checkpoint"
+                offset = len(game.log.read_text(errors="replace"))
+                original, blob = committed_capture(game, capture, offset, controller_state="turn-left")
+                assert dict(symbol_sections(blob))[6][0] == 3, "The shortcut did not capture the grounded turn"
             else:
                 original, blob = committed_capture(game, capture)
             if args.probe:
@@ -1273,11 +1288,14 @@ def main():
                 offset = len(game.log.read_text(errors="replace"))
                 if args.confirm_quick_load:
                     game.chord("k")
-                    time.sleep(2.0)
-                    assert "prepared from scene=" not in game.log.read_text(errors="replace")[offset:]
+                    generation = blob[68:76].hex()
+                    game.wait_for(rf"Quick Load confirmation snapshot={generation}", offset)
+                    during = game.log.read_text(errors="replace")[offset:]
+                    assert "prepared from scene=" not in during and "save manager opened" not in during
                     game.screenshot("quick-load-confirmation")
-                    game.click(218, 797)
+                    game.click(490, 500)
                     assert game.wait_for(verified, offset)[1] == original[4]
+                    game.wait_for(r"restore completed .*rollback=0", offset)
                 else:
                     assert game.request("k", verified, offset)[1] == original[4]
                 time.sleep(0.4)
@@ -1365,7 +1383,7 @@ def main():
                     committed_capture(game, capture, len(game.log.read_text(errors="replace")))
                 print(f"Same-scene restoration and gameplay continuation verified. Evidence in {evidence}")
                 return
-            game.close()
+            game.close_gracefully()
             runs["in-session"]["after"] = native_hashes()
             game.start("cold-start")
             game.load_original()

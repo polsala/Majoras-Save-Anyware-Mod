@@ -67,6 +67,7 @@ functions = [
     { name = "Scene_ExecuteCommands", vram = 0x801306E8, size = 0x80 },
     { name = "SysFlashrom_AwaitResult", vram = 0x80185F04, size = 0x60 },
     { name = "SysFlashrom_IsInit", vram = 0x801857C0, size = 0x10 },
+    { name = "SysFlashrom_ReadData", vram = 0x80185968, size = 0x88 },
     { name = "SysFlashrom_ThreadEntry", vram = 0x80185D40, size = 0x9C },
     { name = "SysFlashrom_WriteDataAsync", vram = 0x80185DDC, size = 0xE8 },
     { name = "WaterBox_GetSurface1", vram = 0x800CA1AC, size = 0x3C },

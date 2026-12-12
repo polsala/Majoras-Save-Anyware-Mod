@@ -116,7 +116,7 @@ const DynaPolyActor* sa_world_floor(PlayState* play, const SaCheckpoint* snapsho
 void sa_capture(PlayState* play, SaCheckpoint* snapshot);
 int sa_checkpoint_valid(const SaCheckpoint* snapshot);
 int sa_checkpoint_codec(SaCheckpoint* snapshot, u8* data, unsigned size, int reading);
-void sa_restore_core(const SaCheckpoint* snapshot, const u8* identity);
+void sa_restore_core(const SaCheckpoint* snapshot);
 void sa_restore_bottles(const SaCheckpoint* snapshot);
 void sa_restore_flags(PlayState* play, const SaCheckpoint* snapshot);
 int sa_find_floor(PlayState* play, Player* player, const Vec3f* point, const DynaPolyActor* support,
@@ -129,6 +129,7 @@ int sa_restore_active(void);
 int sa_restore_simulating(const PlayState* play);
 void sa_restore_prepare(PlayState* play, u8* response, const u8* profile, u32 operation, u32 session);
 void sa_restore_frame(PlayState* play, u32 session);
+bool sa_restore_cancel(void);
 void sa_restore_recover(PlayState* play, u32 session, bool return_to_title);
 void sa_restore_after_update(PlayState* play);
 void sa_restore_protect_autosave(PlayState* play);
@@ -151,7 +152,7 @@ void sa_ui_status(const char* status);
 void sa_ui_slots(const u8* rows, unsigned active_slot);
 void sa_ui_notify(const char* status);
 void sa_ui_expire(void);
-void sa_ui_confirm(const char* question);
+void sa_ui_confirm(const char* question, const u8* quick_metadata);
 void sa_ui_close_confirm(void);
 void sa_ui_recovery(const char* detail, bool can_retry, bool can_return);
 

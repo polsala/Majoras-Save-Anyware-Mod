@@ -17,6 +17,15 @@ The Linux integration harness uses Xvfb, xdotool, ImageMagick, Python 3.11 or ne
 Set `PACKAGE` to the path of the Linux ZIP you want to test.
 
 ```sh
+python3.11 tests/ordinary_gameplay.py --game "$GAME" --rom "$ROM" --flash "$DISPOSABLE_FLASH" \
+  --package "$PACKAGE" --evidence /tmp/save-anywhere-ordinary
+```
+
+The ordinary suite uses stock gameplay inputs, the matching packaged NRM and sidecar, and a private copy of the original flash. It records each shortcut once, tests a normal shutdown and restart, checks the recovery copies and verifies empty and damaged checkpoints. Add `--virtual-controller` with the SDL fixture to run the same controls through the runtime's controller mappings. The operational tests enable diagnostics to observe live state. `--mode defaults` leaves every distributed setting at its default and captures the resulting screens. The controller fixture emulates an SDL device.
+
+Use the `vanilla`, `enabled` and `after-checkpoint` modes with copies of the same native autosave to compare natural autosaving, then reopen each resulting flash with the mod removed. The stock first-autosave interval can take four minutes. The `interrupted` mode kills the runtime after the native recovery copy commits and checks the original flash after reopening.
+
+```sh
 python3 tests/play_game.py --game "$GAME" --rom "$ROM" --flash "$DISPOSABLE_FLASH" \
   --package "$PACKAGE" --fault collision \
   --evidence /tmp/save-anywhere-collision-evidence

@@ -7,6 +7,7 @@
 /* One attempt owns the PlayState handoff. A failed target can hand off once to recovery. */
 typedef enum SaRestorePhase {
     SA_RESTORE_IDLE,
+    SA_RESTORE_BACKUP,
     SA_RESTORE_DESTROY,
     SA_RESTORE_INIT,
     SA_RESTORE_WORLD,

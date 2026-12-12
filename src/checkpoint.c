@@ -916,16 +916,83 @@ void sa_capture(PlayState* play, SaCheckpoint* s) {
     s->cycle[room_flags].collectible = s->flags.collectible[0];
 }
 
-void sa_restore_core(const SaCheckpoint* s, const u8* identity) {
-    gSaveContext.save = s->save;
-    SaveInfo* info = &gSaveContext.save.saveInfo;
-    Lib_MemCpy(info->playerData.newf, "ZELDA3", 6);
-    Lib_MemCpy(info->playerData.playerName, (void*)(identity + 1), 8);
-    Lib_MemCpy(info->lotteryCodes, (void*)(identity + 9), 9);
-    Lib_MemCpy(info->spiderHouseMaskOrder, (void*)(identity + 18), 6);
-    Lib_MemCpy(info->bomberCode, (void*)(identity + 24), 5);
-    gSaveContext.save.isOwlSave = false;
-    gSaveContext.save.cutsceneIndex = 0;
+void sa_restore_core(const SaCheckpoint* s) {
+    Save* live = &gSaveContext.save;
+    const Save* saved = &s->save;
+    SaveInfo* info = &live->saveInfo;
+    const SaveInfo* source = &saved->saveInfo;
+    /* Apply the fields carried by the checkpoint. File identity, save type,
+     * checksum and unmapped fields keep their live values. Stock save routines
+     * choose the record type and recompute its checksum when saving. */
+#define RESTORE_FIELD(field) live->field = saved->field
+#define RESTORE_INFO(field) Lib_MemCpy(&info->field, (void*)&source->field, sizeof(info->field))
+#define RESTORE_PLAYER(field) RESTORE_INFO(playerData.field)
+    RESTORE_FIELD(entrance);
+    RESTORE_FIELD(equippedMask);
+    RESTORE_FIELD(isFirstCycle);
+    RESTORE_FIELD(linkAge);
+    RESTORE_FIELD(time);
+    RESTORE_FIELD(owlWarpId);
+    RESTORE_FIELD(isNight);
+    RESTORE_FIELD(timeSpeedOffset);
+    RESTORE_FIELD(day);
+    RESTORE_FIELD(eventDayCount);
+    RESTORE_FIELD(playerForm);
+    RESTORE_FIELD(snowheadCleared);
+    RESTORE_FIELD(hasTatl);
+    RESTORE_PLAYER(threeDayResetCount);
+    RESTORE_PLAYER(healthCapacity);
+    RESTORE_PLAYER(health);
+    RESTORE_PLAYER(magicLevel);
+    RESTORE_PLAYER(magic);
+    RESTORE_PLAYER(rupees);
+    RESTORE_PLAYER(swordHealth);
+    RESTORE_PLAYER(tatlTimer);
+    RESTORE_PLAYER(isMagicAcquired);
+    RESTORE_PLAYER(isDoubleMagicAcquired);
+    RESTORE_PLAYER(doubleDefense);
+    RESTORE_PLAYER(unk_1F);
+    RESTORE_PLAYER(owlWarpId);
+    RESTORE_PLAYER(owlActivationFlags);
+    RESTORE_PLAYER(unk_24);
+    RESTORE_PLAYER(savedSceneId);
+    RESTORE_INFO(equips.buttonItems);
+    RESTORE_INFO(equips.cButtonSlots);
+    RESTORE_INFO(equips.equipment);
+    RESTORE_INFO(inventory.items);
+    RESTORE_INFO(inventory.ammo);
+    RESTORE_INFO(inventory.upgrades);
+    RESTORE_INFO(inventory.questItems);
+    RESTORE_INFO(inventory.dungeonItems);
+    RESTORE_INFO(inventory.dungeonKeys);
+    RESTORE_INFO(inventory.defenseHearts);
+    RESTORE_INFO(inventory.strayFairies);
+    RESTORE_INFO(inventory.dekuPlaygroundPlayerName);
+    RESTORE_INFO(permanentSceneFlags);
+    RESTORE_INFO(weekEventReg);
+    RESTORE_INFO(regionsVisited);
+    RESTORE_INFO(worldMapCloudVisibility);
+    RESTORE_INFO(scenesVisible);
+    RESTORE_INFO(skullTokenCount);
+    RESTORE_INFO(stolenItems);
+    RESTORE_INFO(unk_EA0);
+    RESTORE_INFO(unk_E64);
+    RESTORE_INFO(unk_EA8);
+    RESTORE_INFO(dekuPlaygroundHighScores);
+    RESTORE_INFO(highScores);
+    RESTORE_INFO(unk_F40);
+    RESTORE_INFO(scarecrowSpawnSongSet);
+    RESTORE_INFO(scarecrowSpawnSong);
+    RESTORE_INFO(bombersCaughtNum);
+    RESTORE_INFO(bombersCaughtOrder);
+    RESTORE_INFO(horseData.sceneId);
+    RESTORE_INFO(horseData.pos);
+    RESTORE_INFO(horseData.yaw);
+    RESTORE_INFO(pictoFlags0);
+    RESTORE_INFO(pictoFlags1);
+#undef RESTORE_PLAYER
+#undef RESTORE_INFO
+#undef RESTORE_FIELD
     gSaveContext.skyboxTime = s->skyboxTime;
     gSaveContext.magicCapacity = s->magicCapacity;
     gSaveContext.jinxTimer = s->jinx;

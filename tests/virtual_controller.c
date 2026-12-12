@@ -40,12 +40,15 @@ static void poll_controller(const char* path) {
     const int save = strcmp(input, "save") == 0 || turn_left || turn_right || turn_back;
     const int load = strcmp(input, "load") == 0;
     const int manager = strcmp(input, "manager") == 0;
-    const int held = save || load || manager;
+    const int cancel = strcmp(input, "cancel") == 0;
+    const int ambiguous = strcmp(input, "ambiguous") == 0;
+    const int held = save || load || manager || cancel || ambiguous;
     SDL_JoystickSetVirtualButton(joystick, SDL_CONTROLLER_BUTTON_LEFTSHOULDER, held);
     SDL_JoystickSetVirtualAxis(joystick, SDL_CONTROLLER_AXIS_TRIGGERLEFT, held ? 32767 : -32768);
-    SDL_JoystickSetVirtualButton(joystick, SDL_CONTROLLER_BUTTON_DPAD_RIGHT, save);
+    SDL_JoystickSetVirtualButton(joystick, SDL_CONTROLLER_BUTTON_DPAD_RIGHT, save || ambiguous);
     SDL_JoystickSetVirtualButton(joystick, SDL_CONTROLLER_BUTTON_DPAD_DOWN, load || strcmp(input, "down") == 0);
-    SDL_JoystickSetVirtualButton(joystick, SDL_CONTROLLER_BUTTON_DPAD_UP, manager);
+    SDL_JoystickSetVirtualButton(joystick, SDL_CONTROLLER_BUTTON_DPAD_UP, manager || ambiguous);
+    SDL_JoystickSetVirtualButton(joystick, SDL_CONTROLLER_BUTTON_DPAD_LEFT, cancel);
     const int stick_x = turn_left ? -6200 : turn_right ? 6200 : strcmp(input, "walk") == 0 ? 24000 : 0;
     SDL_JoystickSetVirtualAxis(joystick, SDL_CONTROLLER_AXIS_LEFTX, stick_x);
     SDL_JoystickSetVirtualAxis(joystick, SDL_CONTROLLER_AXIS_LEFTY, turn_back ? 6200 : 0);

@@ -74,7 +74,7 @@ SOURCE_FILES = LICENSES | WINDOWS_LICENSES | DOCS | VENDOR | {
     "docs/snapshot-format.md", "docs/testing.md",
     "include/objects/object_box/object_box.h",
     "native/bridge.cpp", "native/exports.map", "native/storage.cpp", "native/storage.hpp",
-    "scripts/bootstrap.sh", "scripts/entrance_table.py", "scripts/package.py",
+    "scripts/bootstrap.sh", "scripts/entrance_table.py", "scripts/inspect_recovery.py", "scripts/package.py",
     "scripts/reference_symbols.py", DEPENDENCIES, INPUT_HASHES,
 } | GUEST_HEADERS | GUEST_SOURCES
 BASE_ZIP = LICENSES | DOCS | {NRM, INFO, SOURCE, "docs/actors.md", "docs/compatibility.md"}
