@@ -323,8 +323,8 @@ enum class ReadResult { ok, missing, invalid, io };
 
 ReadResult read_file(const Directory& dir, const fs::path& name, Bytes& out, bool only_tombstone = false,
                      size_t exact_size = 0) {
-    const size_t minimum = exact_size ? exact_size : size_t{SA_HEADER};
-    const size_t maximum = exact_size ? exact_size : size_t{only_tombstone ? SA_HEADER : SA_FILE_MAX};
+    const size_t minimum = exact_size ? exact_size : static_cast<size_t>(SA_HEADER);
+    const size_t maximum = exact_size ? exact_size : static_cast<size_t>(only_tombstone ? SA_HEADER : SA_FILE_MAX);
 #ifdef _WIN32
     HANDLE file = CreateFileW(dir.file(name).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
                               nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
