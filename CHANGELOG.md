@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Clear operation notifications on completion and scene changes. Successful Quick Saves and Quick Loads respect the notification setting. Errors and timeouts remain visible briefly.
+- Document upgrading from 1.0.0 and cover stored preferences, both checkpoint generations, and the fresh Quick Load defaults using the distributed package.
+- Verify native health, magic, rupees, inventory and progression flags after autosaving, using an Owl Statue or playing the Song of Time, with stock runtime comparisons.
+
 ## 1.0.1 — 2026-12-12
 
 - Quick Load defaults to a single press. Optional confirmation identifies the Quick Save in a dedicated dialog.

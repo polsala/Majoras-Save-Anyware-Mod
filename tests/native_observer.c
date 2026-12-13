@@ -13,6 +13,23 @@ static Vec3f initial_position;
 static u32 last_file_state;
 static OSTime frame_start;
 static u32 frame_interval;
+static bool sample_gameplay;
+static u8 message_mode;
+
+static void report_native_image(const Save* save) {
+    const u8* bytes = (const u8*)save;
+    const char hex[] = "0123456789abcdef";
+    for (unsigned offset = 0; offset < sizeof(*save); offset += 64) {
+        char chunk[129];
+        const unsigned length = MIN(64, sizeof(*save) - offset);
+        for (unsigned i = 0; i < length; ++i) {
+            chunk[i * 2] = hex[bytes[offset + i] >> 4];
+            chunk[i * 2 + 1] = hex[bytes[offset + i] & 15];
+        }
+        chunk[length * 2] = '\0';
+        recomp_printf("[Save Anywhere native observer] opened bytes=%04x:%s\n", offset, chunk);
+    }
+}
 
 static u32 elapsed_us(OSTime before, OSTime after) {
     const OSTime ticks = after - before;
@@ -70,16 +87,64 @@ void sa_observe_stock_file(void) {
                   gSaveContext.fileNum, gSaveContext.save.entrance & 0xffff, gSaveContext.save.isFirstCycle,
                   gSaveContext.save.day, gSaveContext.nextCutsceneIndex);
     recomp_printf("[Save Anywhere native observer] identity file=%u code=%08x\n", gSaveContext.fileNum, identity);
+    if (recomp_get_config_u32("gameplay_samples")) {
+        report_native_image(&gSaveContext.save);
+    }
 }
 
 RECOMP_CALLBACK("*", recomp_after_play_init)
 void sa_observe_stock_scene(PlayState* play) {
+    sample_gameplay = recomp_get_config_u32("gameplay_samples") != 0;
+    message_mode = MSGMODE_NONE;
     frame_start = 0;
     frame_interval = 0;
     reported_scene = false;
     reported_movement = false;
     recomp_printf("[Save Anywhere native observer] initialized scene=%d day=%d cutscene=%04x\n",
                   play->sceneId, gSaveContext.save.day, gSaveContext.save.cutsceneIndex);
+}
+
+RECOMP_CALLBACK("*", recomp_after_play_update)
+void sa_observe_position(PlayState* play) {
+    if (!sample_gameplay) {
+        return;
+    }
+    if (play->msgCtx.msgMode != message_mode) {
+        message_mode = play->msgCtx.msgMode;
+        if (message_mode == MSGMODE_OCARINA_PLAYING) {
+            recomp_printf("[Save Anywhere native observer] ocarina ready\n");
+        }
+    }
+    const Player* player = GET_PLAYER(play);
+    if (!player || player->actor.init || gSaveContext.gameMode != GAMEMODE_NORMAL ||
+        !play->state.running || play->pauseCtx.state != 0 || play->roomCtx.status != 0 ||
+        play->transitionTrigger != TRANS_TRIGGER_OFF || play->transitionMode != TRANS_MODE_OFF ||
+        player->csAction != PLAYER_CSACTION_NONE || play->msgCtx.msgMode != MSGMODE_NONE) {
+        return;
+    }
+    const SavePlayerData* data = &gSaveContext.save.saveInfo.playerData;
+    const Vec3f* point = &player->actor.world.pos;
+    recomp_printf("[Save Anywhere native observer] sample scene=%d room=%d day=%d clock=%u frame=%u "
+                  "position_mm=%d,%d,%d health=%d magic=%d rupees=%d form=%u\n",
+                  play->sceneId, play->roomCtx.curRoom.num, gSaveContext.save.day, gSaveContext.save.time,
+                  play->gameplayFrames, (s32)(point->x * 1000.0f), (s32)(point->y * 1000.0f),
+                  (s32)(point->z * 1000.0f), data->health, data->magic, data->rupees, player->transformation);
+}
+
+RECOMP_CALLBACK("*", recomp_after_autosave)
+void sa_observe_autosave(PlayState* play) {
+    if (sample_gameplay) {
+        recomp_printf("[Save Anywhere native observer] autosave scene=%d file=%u clock=%u\n",
+                      play->sceneId, gSaveContext.fileNum, gSaveContext.save.time);
+    }
+}
+
+RECOMP_CALLBACK("*", recomp_after_owl_save)
+void sa_observe_owl_save(void* owl, PlayState* play) {
+    if (sample_gameplay) {
+        recomp_printf("[Save Anywhere native observer] owl save scene=%d file=%u\n",
+                      play->sceneId, gSaveContext.fileNum);
+    }
 }
 
 RECOMP_CALLBACK("*", recomp_on_play_main)

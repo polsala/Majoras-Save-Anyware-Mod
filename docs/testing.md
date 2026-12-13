@@ -21,7 +21,19 @@ python3.11 tests/ordinary_gameplay.py --game "$GAME" --rom "$ROM" --flash "$DISP
   --package "$PACKAGE" --evidence /tmp/save-anywhere-ordinary
 ```
 
-The ordinary suite uses stock gameplay inputs, the matching packaged NRM and sidecar, and a private copy of the original flash. It records each shortcut once, tests a normal shutdown and restart, checks the recovery copies and verifies empty and damaged checkpoints. Add `--virtual-controller` with the SDL fixture to run the same controls through the runtime's controller mappings. The operational tests enable diagnostics to observe live state. `--mode defaults` leaves every distributed setting at its default and captures the resulting screens. The controller fixture emulates an SDL device.
+The ordinary suite uses stock gameplay inputs, the matching packaged NRM and sidecar, and a private copy of the original flash. It records each shortcut once, tests a normal shutdown and restart, checks the recovery copies and verifies empty and damaged checkpoints. Add `--virtual-controller` with the SDL fixture to run the same shortcuts through the runtime's controller mapping.
+
+Build the read-only observer with `make game-probe`. In `--mode defaults`, the harness starts without a Save Anywhere configuration file and leaves diagnostics off. It checks the committed checkpoint against observed gameplay, moves away, and requires one scene initialization followed by stable samples at the saved position and clock before testing movement again. It checks the displayed UI and hashes both native flash files. The diagnostics-enabled ordinary suite remains available.
+
+Run `--mode upgrade --previous-package "$PUBLISHED_100"` with the published 1.0.0 Linux ZIP and the candidate `--package`. Use `--upgrade-config` with `missing`, `on`, `off`, `custom-shortcut` and `notifications-off`. Each run writes two generations under 1.0.0 and replaces the NRM and sidecar in place. It checks the effective Quick Load behavior and compares checkpoint generations, native flash, original identity and settings after restart.
+
+Use the same disposable native autosave in `--mode vanilla-progression` and `--mode progression`. The fixture should start as Deku Link with magic and existing progress. The test spends magic through the stock controls. The modded run takes one checkpoint, spends magic again and restores the earlier amount. Both runs wait for a natural autosave, reopen the same slot without Save Anywhere and play the Song of Time. Pass the stock run's `result.json` as `--stock-result` to compare decoded fields. Use `--mode vanilla-owl` and `--mode owl-save` with a disposable Woodfall Owl save and the same comparison option to check Owl Statue persistence. The decoder uses pinned game layout and stock file-load observations. Song of Time resets cycle-specific progress, and Zelda64Recomp 1.2.2 can reopen outdoor autosaves at South Clock Town.
+
+For `--mode notifications`, compile the Linux storage-delay fixture and pass it as `--storage-delay`. The fixture holds only the disposable Quick Save worker at `fsync`. The scenario covers silent success, visible errors, cancellation, timeout, late completion and scene changes while checking that gameplay resumes and overlays clear.
+
+```sh
+cc -Wall -Wextra -Werror -O2 -shared -fPIC tests/storage_delay.c -ldl -o build/sa_storage_delay.so
+```
 
 Use the `vanilla`, `enabled` and `after-checkpoint` modes with copies of the same native autosave to compare natural autosaving, then reopen each resulting flash with the mod removed. The stock first-autosave interval can take four minutes. The `interrupted` mode kills the runtime after the native recovery copy commits and checks the original flash after reopening.
 

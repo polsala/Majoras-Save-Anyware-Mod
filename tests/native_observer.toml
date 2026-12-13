@@ -19,6 +19,14 @@ type = "Enum"
 options = ["Off", "On"]
 default = "Off"
 
+[[manifest.config_options]]
+id = "gameplay_samples"
+name = "Gameplay observations"
+description = "Log read-only player samples and the native Save returned by the stock file loader."
+type = "Enum"
+options = ["Off", "On"]
+default = "Off"
+
 [inputs]
 elf_path = "@BUILD@/native_observer.elf"
 mod_filename = "save_anywhere_native_observer"

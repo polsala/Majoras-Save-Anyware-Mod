@@ -40,6 +40,7 @@ static OSTime operation_start;
 static OSTime wait_until;
 static OSTime load_wait_until;
 static OSTime toast_until;
+static bool progress_toast;
 static OSTime next_auto;
 static unsigned next_auto_slot;
 static int deferred;
@@ -82,6 +83,14 @@ unsigned sa_elapsed_us(OSTime start) {
     return (value / 3000u) * 64u + (value % 3000u) * 64u / 3000u;
 }
 
+void sa_clear_notification(void) {
+    if (progress_toast || toast_until) {
+        progress_toast = false;
+        toast_until = 0;
+        sa_ui_expire();
+    }
+}
+
 void sa_report(const char* message, bool always) {
     if (recomp_get_config_u32("diagnostics")) {
         recomp_printf("[Save Anywhere] %s\n", message);
@@ -89,8 +98,11 @@ void sa_report(const char* message, bool always) {
     sa_ui_status(message);
     safety_text = NULL;
     if (always || recomp_get_config_u32("notifications") == 0) {
+        progress_toast = false;
         sa_ui_notify(message);
         toast_until = osGetTime() + OS_USEC_TO_CYCLES(3400000);
+    } else if (progress_toast) {
+        sa_clear_notification();
     }
 }
 
@@ -98,6 +110,7 @@ void sa_progress(const char* message) {
     if (recomp_get_config_u32("diagnostics")) {
         recomp_printf("[Save Anywhere] %s\n", message);
     }
+    progress_toast = true;
     toast_until = 0;
     sa_ui_notify(message);
 }
@@ -333,7 +346,8 @@ static void poll_disk(PlayState* play) {
     }
     const SaStatus result = save_anywhere_storage(SA_POLL, NULL, wire);
     if (result == SA_BUSY) {
-        if (!operation_abandoned && osGetTime() - operation_start > OS_SEC_TO_CYCLES(10)) {
+        if (operation_session == session && !operation_abandoned &&
+            osGetTime() - operation_start > OS_SEC_TO_CYCLES(10)) {
             operation_abandoned = true;
             sa_report(disk_command == SA_READ || disk_command == SA_LIST ?
                       "Storage timed out. The pending read will be discarded." :
@@ -362,7 +376,7 @@ static void poll_disk(PlayState* play) {
             const SaStatus completion = result == SA_OK ? sa_get(wire + SA_STATUS, 4) : result;
             refresh = true;
             if (completion == SA_OK || (disk_command == SA_DELETE && completion == SA_EMPTY)) {
-                sa_report("The pending disk change completed. The slot list is refreshing.", true);
+                sa_report("The pending disk change completed. The slot list is refreshing.", false);
             } else {
                 report_status(completion);
             }
@@ -407,7 +421,9 @@ static void poll_disk(PlayState* play) {
             confirmed.slot = SA_QUICK;
             Lib_MemCpy(confirmed.expected, wire + SA_GENERATION, sizeof(confirmed.expected));
             sa_ui_confirm(NULL, wire);
-            sa_ui_expire();
+            if (progress_toast) {
+                sa_clear_notification();
+            }
             return;
         }
         if (wire[SA_BACKUP_USED] && operation_slot == SA_QUICK) {
@@ -504,6 +520,9 @@ static void handle_request(PlayState* play) {
         sa_ui_close_confirm();
         if (request.action == SA_UI_CLOSE) {
             sa_ui_close();
+            if (canceled && progress_toast) {
+                sa_clear_notification();
+            }
         }
         if (request.action == SA_UI_CANCEL) {
             sa_report(canceled ? "Pending checkpoint operation canceled." :
@@ -727,8 +746,7 @@ void sa_note_play_init(PlayState* play) {
 RECOMP_CALLBACK("*", recomp_on_play_main)
 void sa_main(PlayState* play) {
     if (toast_until && osGetTime() >= toast_until) {
-        toast_until = 0;
-        sa_ui_expire();
+        sa_clear_notification();
     }
     handle_input(play);
     if (incoming.action == SA_UI_CANCEL && sa_restore_cancel()) {
@@ -879,8 +897,8 @@ void sa_on_destroy(GameState* state) {
     ++session;
     sa_restore_destroy(state, session);
     const bool canceled = deferred || load_wait_until || (busy && disk_command == SA_READ);
-    if (canceled) {
-        sa_report("The pending checkpoint operation was canceled because the scene changed.", true);
+    if (canceled && recomp_get_config_u32("diagnostics")) {
+        recomp_printf("[Save Anywhere] The pending checkpoint operation was canceled because the scene changed.\n");
     }
     deferred = false;
     load_wait_until = 0;
@@ -893,9 +911,6 @@ void sa_on_destroy(GameState* state) {
     sa_ui_close_confirm();
     if (!sa_restore_active()) {
         sa_ui_close();
-    }
-    if (toast_until && !sa_restore_active() && !canceled) {
-        sa_ui_expire();
-        toast_until = 0;
+        sa_clear_notification();
     }
 }

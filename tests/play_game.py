@@ -87,16 +87,17 @@ def symbol_sections(blob):
         offset = end
 
 
-def install_package(profile, archive, settings=None):
+def install_package(profile, archive, settings=None, *, write_config=True):
     with zipfile.ZipFile(archive) as package:
         for name in ("save_anywhere.nrm", "save_anywhere_storage.so"):
             (profile / "mods" / name).write_bytes(package.read(name))
     with zipfile.ZipFile(profile / "mods" / "save_anywhere.nrm") as nrm:
         version = json.loads(nrm.read("mod.json"))["version"]
-    (profile / "mod_config" / f"{GAME_ID}.json").write_text(json.dumps({
-        "mod_id": GAME_ID, "mod_version": version, "recomp_version": "1.2.2",
-        "storage": {"diagnostics": "On", **(settings or {})},
-    }))
+    if write_config:
+        (profile / "mod_config" / f"{GAME_ID}.json").write_text(json.dumps({
+            "mod_id": GAME_ID, "mod_version": version, "recomp_version": "1.2.2",
+            "storage": {"diagnostics": "On", **(settings or {})},
+        }))
     return version
 
 
@@ -158,6 +159,7 @@ class Game:
         self.evidence = evidence
         self.process = None
         self.controller_fixture = None
+        self.storage_delay_fixture = None
         self.present_log = None
         self.modifier_keys = ("e", "q")
         self.shortcut_count = 0
@@ -165,11 +167,17 @@ class Game:
     def start(self, name):
         self.log = self.evidence / (name + ".log")
         self.env = dict(os.environ, APP_FOLDER_PATH=str(self.profile), SDL_AUDIODRIVER="dummy", LP_NUM_THREADS="4")
+        # Exclude host controllers. SDL's virtual test controller has a zero VID/PID.
+        self.env["SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT"] = "0x0000/0x0000" if self.controller_fixture else "0xffff/0xffff"
         if self.controller_fixture:
             path = self.profile / "pad-state"
             path.write_text("neutral")
             self.env["SA_TEST_PAD_STATE"] = str(path)
             self.env["LD_PRELOAD"] = str(self.controller_fixture.resolve())
+        if self.storage_delay_fixture:
+            self.env["SA_TEST_STORAGE_GATE"] = str(self.profile / "storage-gate")
+            self.env["LD_PRELOAD"] = " ".join(filter(None, (self.env.get("LD_PRELOAD"),
+                                                           str(self.storage_delay_fixture.resolve()))))
         software_vulkan = Path("/usr/share/vulkan/icd.d/lvp_icd.json")
         if software_vulkan.is_file():
             self.env.setdefault("VK_DRIVER_FILES", str(software_vulkan))
