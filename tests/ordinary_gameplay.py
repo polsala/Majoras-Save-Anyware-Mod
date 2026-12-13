@@ -384,7 +384,7 @@ def wait_for_color(game, name, crop, matches, count):
     raise AssertionError(f"The expected stock UI did not appear. See {screenshot}")
 
 
-def song_of_time(game, flash, diagnostics=True, observed=False):
+def prepare_song_of_time(game, observed):
     start = offset(game)
     game.key("k", duration="0.22")  # Recompiled's stock D-pad ocarina binding.
     if observed:
@@ -397,7 +397,16 @@ def song_of_time(game, flash, diagnostics=True, observed=False):
         time.sleep(0.12 if observed else 0.20)
     wait_for_color(game, "song-choice-" + str(start), "120x95+280+646",
                    lambda r, g, b: r < 100 and g > 125 and b < 100, 350)
+    return start
+
+
+def song_of_time(game, flash, diagnostics=True, observed=False):
+    start = prepare_song_of_time(game, observed)
     game.key("space")
+    return wait_for_cycle_save(game, flash, start, diagnostics, observed)
+
+
+def wait_for_cycle_save(game, flash, start, diagnostics, observed):
     if diagnostics:
         game.wait_for(r"native flash admission=1 page=0 ", start, timeout=30)
     if observed:
@@ -611,11 +620,10 @@ def published_defaults(game, args, flash):
             "source": source._asdict(), "restored": restored._asdict(), "continued": moved._asdict()}
 
 
-def hold_write(game, name):
-    gate = game.profile / "storage-gate"
+def hold_storage(game, gate, key, message, name):
     gate.with_suffix(".ready").unlink(missing_ok=True)
     gate.touch()
-    progress = game.request("l", "Saving checkpoint…", offset(game))
+    progress = game.request(key, message, offset(game))
     deadline = time.monotonic() + 5
     while not gate.with_suffix(".ready").exists() and time.monotonic() < deadline:
         game.check_health()
@@ -665,9 +673,9 @@ def notifications(game, args, flash):
         assert checkpoint_data(path) == data
         move(game, "a" if action == "cancel" else "d", "0.25")
 
-    gate = game.profile / "storage-gate"
+    gate = game.profile / "storage-gate-write"
     try:
-        progress = hold_write(game, "held-storage-operation")
+        progress = hold_storage(game, gate, "l", "Saving checkpoint…", "held-storage-operation")
         move(game, "w", "0.25")
         timed_out = game.wait_for("Storage is still working. The disk change may still complete", progress.end(), timeout=13)
         assert overlay(game, "write-timeout")[2]
@@ -685,15 +693,21 @@ def notifications(game, args, flash):
     assert digest(flash) == before
 
     data = checkpoint_data(path)
+    song_start = prepare_song_of_time(game, observed=True)
+    gate = game.profile / "storage-gate-read"
     try:
-        progress = hold_write(game, "progress-before-scene-transition")
-        song_of_time(game, flash, observed=True)
+        progress = hold_storage(game, gate, "k", "Loading checkpoint…", "progress-before-scene-transition")
+        game.key("space")
+        canceled = game.wait_for("The pending checkpoint operation was canceled because the scene changed", progress.end())
+        initialized = game.wait_for(r"native observer\] initialized scene=", canceled.end())
+        assert "Storage timed out" not in game.log.read_text(errors="replace")[progress.end():initialized.end()]
+        time.sleep(0.25)
         assert overlay(game, "scene-transition-cleared") == (False, False, False)
-        assert checkpoint_data(path) == data
     finally:
         gate.unlink(missing_ok=True)
-    checkpoint_file(game, data)
     game.wait_for(r"discarded op=\d+ after gameplay changed", progress.end())
+    wait_for_cycle_save(game, flash, song_start, diagnostics=True, observed=True)
+    assert checkpoint_data(path) == data and len(list((game.profile / "saves").rglob("*.saflash"))) == 1
     assert overlay(game, "late-previous-scene-cleared") == (False, False, False)
     move(game, "a")
     game.close_gracefully()
@@ -813,7 +827,7 @@ def main():
     for filename in ("game", "rom", "flash", "package", "evidence"):
         parser.add_argument("--" + filename, type=Path, required=True)
     parser.add_argument("--virtual-controller", type=Path)
-    parser.add_argument("--storage-delay", type=Path, help="Linux fsync gate fixture for the notification scenario")
+    parser.add_argument("--storage-delay", type=Path, help="Linux storage gate fixture for the notification scenario")
     parser.add_argument("--native-observer", type=Path, default=Path("build/save_anywhere_native_observer.nrm"))
     parser.add_argument("--previous-package", type=Path, help="Published 1.0.0 Linux ZIP for the upgrade scenario")
     parser.add_argument("--upgrade-config", choices=("missing", "on", "off", "custom-shortcut", "notifications-off"),

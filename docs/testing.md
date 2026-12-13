@@ -29,7 +29,7 @@ Run `--mode upgrade --previous-package "$PUBLISHED_100"` with the published 1.0.
 
 Use the same disposable native autosave in `--mode vanilla-progression` and `--mode progression`. The fixture should start as Deku Link with magic and existing progress. The test spends magic through the stock controls. The modded run takes one checkpoint, spends magic again and restores the earlier amount. Both runs wait for a natural autosave, reopen the same slot without Save Anywhere and play the Song of Time. Pass the stock run's `result.json` as `--stock-result` to compare decoded fields. Use `--mode vanilla-owl` and `--mode owl-save` with a disposable Woodfall Owl save and the same comparison option to check Owl Statue persistence. The decoder uses pinned game layout and stock file-load observations. Song of Time resets cycle-specific progress, and Zelda64Recomp 1.2.2 can reopen outdoor autosaves at South Clock Town.
 
-For `--mode notifications`, compile the Linux storage-delay fixture and pass it as `--storage-delay`. The fixture holds only the disposable Quick Save worker at `fsync`. The scenario covers silent success, visible errors, cancellation, timeout, late completion and scene changes while checking that gameplay resumes and overlays clear.
+For `--mode notifications`, compile the Linux storage-delay fixture and pass it as `--storage-delay`. The fixture holds the worker on a disposable Quick Save read or write. The scenario covers silent success, visible errors, cancellation, timeout, late completion and scene changes while checking that gameplay resumes and overlays clear.
 
 ```sh
 cc -Wall -Wextra -Werror -O2 -shared -fPIC tests/storage_delay.c -ldl -o build/sa_storage_delay.so
