@@ -21,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import release
 
+INITIAL_RELEASE_NOTE = "- Original entries."
+
 
 class RemoteApiTest(unittest.TestCase):
     def setUp(self):
@@ -219,8 +221,13 @@ def repository(fmt="sha1", files=None):
             os.chdir(working)
             try:
                 if files is None:
-                    files = {path: (ROOT / path).read_bytes() for path in
-                             ("mod.toml", "CHANGELOG.md", "scripts/dependencies.lock")}
+                    files = {
+                        "mod.toml": b'[manifest]\nid = "polsala_save_anywhere"\nversion = "1.0.0"\n'
+                                    b'minimum_recomp_version = "1.2.2"\n\n'
+                                    b'[inputs]\nmod_filename = "save_anywhere"\n',
+                        "CHANGELOG.md": f"# Changelog\n\n## 1.0.0\n\n{INITIAL_RELEASE_NOTE}\n".encode(),
+                        "scripts/dependencies.lock": (ROOT / "scripts/dependencies.lock").read_bytes(),
+                    }
                 for name, data in files.items():
                     path = Path(name)
                     path.parent.mkdir(parents=True, exist_ok=True)
@@ -271,11 +278,8 @@ class ReleaseTest(unittest.TestCase):
                 self.assertEqual(release.git("rev-parse", "HEAD"), commit)
 
     def test_patch_minor_major_preparation_and_fallback_commit_notes(self):
-        files = {path: (ROOT / path).read_bytes() for path in ("mod.toml", "scripts/dependencies.lock")}
-        files["CHANGELOG.md"] = b"# Changelog\n\n## 1.0.0\n\n- Original entries.\n"
         for tag in ("v1.0.1", "v1.1.0", "v2.0.0"):
-            with self.subTest(tag=tag), repository(files=files) as (remote, output):
-                history = release.CHANGELOG.read_text()
+            with self.subTest(tag=tag), repository() as (remote, output):
                 original = tomllib.loads(release.MANIFEST.read_text())
                 release.git(*release.BOT, "tag", "-am", "initial", "v1.0.0")
                 release.git("push", remote.git_url, "refs/tags/v1.0.0:refs/tags/v1.0.0")
@@ -290,7 +294,7 @@ class ReleaseTest(unittest.TestCase):
                 original["manifest"]["version"] = tag[1:]
                 self.assertEqual(tomllib.loads(release.MANIFEST.read_text()), original)
                 changelog = release.CHANGELOG.read_text()
-                self.assertIn(history.split("\n", 2)[2].strip(), changelog)
+                self.assertIn(f"## 1.0.0\n\n{INITIAL_RELEASE_NOTE}", changelog)
                 self.assertRegex(changelog, rf"(?m)^## {tag[1:]} — \d{{4}}-\d\d-\d\d$")
                 changes = release.release_section(changelog, tag[1:])
                 self.assertIn("Document the controls", changes)
@@ -351,7 +355,7 @@ class ReleaseTest(unittest.TestCase):
                 tag_oid = remote.current_tag("v1.0.0", commit)
                 self.assertTrue(tag_oid and remote.releases[0]["draft"])
                 self.assertIn("Save Anywhere v1.0.0", remote.releases[0]["name"])
-                self.assertIn("Independent persistent checkpoints", remote.releases[0]["body"])
+                self.assertIn(f"## Changes\n\n{INITIAL_RELEASE_NOTE}\n", remote.releases[0]["body"])
                 self.assertIn(release.marker(commit), remote.releases[0]["body"])
                 self.assertEqual(remote.assets["asset-2"]["state"], "starter")
                 self.assertEqual(remote.calls.count(("PATCH", f"{remote.endpoint}/1")), 0)
