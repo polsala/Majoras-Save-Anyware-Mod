@@ -399,17 +399,23 @@ class ReleaseTest(unittest.TestCase):
                             "minimum_recomp_version": "1.2.2",
                             "native_libraries": {package.SIDECAR: ["save_anywhere_storage"]}}
             nrm = package.archived({"mod.json": json.dumps(nrm_manifest).encode(), "mod_binary.bin": b"MIPS",
-                                    "mod_syms.bin": b"N64RSYMS\x01\x00\x00\x00"})
+                                    "mod_syms.bin": b"N64RSYMS\x01\x00\x00\x00",
+                                    package.THUMBNAIL: files[package.ICON]})
             info = {"version": "1.10.2", "license": "GPL-3.0-only", "git_commit": commit,
                     "source_archive": package.SOURCE, "source_sha256": package.digest(source),
                     "source_files_sha256": package.digest(package.ledger(files)),
                     "dependencies": package.dependency_pins(files), "guest_headers": sorted(package.GUEST_HEADERS)}
             all_files = files | {package.SOURCE: source, package.NRM: nrm, package.LINUX: b"so",
                                  package.WINDOWS: b"dll", package.INFO: json.dumps(info).encode(),
-                                 "manifest.json": package.thunderstore_manifest(), "icon.png": package.icon()}
+                                 "manifest.json": package.thunderstore_manifest()}
             artifacts = {name: all_files[name] for name in package.ARTIFACTS - set(package.ZIPS)}
             for name, allowed in package.ZIPS.items():
-                artifacts[name] = package.archived({member: all_files[member] for member in allowed})
+                members = {member: all_files[member] for member in allowed}
+                if "manifest.json" in members:
+                    members[package.README] = package.thunderstore_readme(members[package.README])
+                    self.assertIn(b"](https://raw.githubusercontent.com/polsala/Majoras-Save-Anyware-Mod/main/icon.png)",
+                                  members[package.README])
+                artifacts[name] = package.archived(members)
             candidate = output.parent / "candidate"
             candidate.mkdir()
             for name, payload in (artifacts | {"SHA256SUMS": package.ledger(artifacts)}).items():
@@ -437,14 +443,26 @@ class ReleaseTest(unittest.TestCase):
                     release.public_assets(candidate, public, "v1.10.2", commit, windows)
 
                 thunderstore = "Save_Anywhere-1.10.2-Thunderstore.zip"
-                contents = {name: all_files[name] for name in package.ZIPS[thunderstore]}
-                contents["manifest.json"] = contents["manifest.json"].replace(b"1.10.2", b"1.10.3")
-                wrong = artifacts | {thunderstore: package.archived(contents)}
-                (candidate / thunderstore).write_bytes(wrong[thunderstore])
-                (candidate / "SHA256SUMS").write_bytes(package.ledger(wrong))
-                with self.assertRaisesRegex(ValueError, "Unexpected Thunderstore manifest or icon"):
-                    release.public_assets(candidate, public, "v1.10.2", commit, windows)
+                contents = package.read_zip(artifacts[thunderstore], package.ZIPS[thunderstore])
+                for member, payload, error in (
+                    ("manifest.json", contents["manifest.json"].replace(b"1.10.2", b"1.10.3"),
+                     "Unexpected Thunderstore manifest"),
+                    (package.ICON, b"wrong icon", r"icon\.png differs"),
+                ):
+                    with self.subTest(member=member):
+                        wrong = artifacts | {thunderstore: package.archived(contents | {member: payload})}
+                        (candidate / thunderstore).write_bytes(wrong[thunderstore])
+                        (candidate / "SHA256SUMS").write_bytes(package.ledger(wrong))
+                        with self.assertRaisesRegex(ValueError, error):
+                            release.public_assets(candidate, public, "v1.10.2", commit, windows)
                 (candidate / thunderstore).write_bytes(artifacts[thunderstore])
+                nrm_members = package.read_zip(nrm, package.NRM_FILES)
+                wrong = artifacts | {package.NRM: package.archived(nrm_members | {package.THUMBNAIL: b"wrong icon"})}
+                (candidate / package.NRM).write_bytes(wrong[package.NRM])
+                (candidate / "SHA256SUMS").write_bytes(package.ledger(wrong))
+                with self.assertRaisesRegex(ValueError, "NRM thumbnail differs from the source icon"):
+                    release.public_assets(candidate, public, "v1.10.2", commit, windows)
+                (candidate / package.NRM).write_bytes(nrm)
                 (candidate / "SHA256SUMS").write_bytes(package.ledger(artifacts))
                 (candidate / package.WINDOWS).write_bytes(b"tampered")
                 with self.assertRaisesRegex(ValueError, "Release checksums differ"):

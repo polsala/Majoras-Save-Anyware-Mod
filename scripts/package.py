@@ -18,7 +18,6 @@ import tarfile
 import tempfile
 import tomllib
 import zipfile
-import zlib
 
 BUILD = Path("build")
 VERSION = tomllib.loads(Path("mod.toml").read_text())["manifest"]["version"]
@@ -29,7 +28,11 @@ SIDECAR = "save_anywhere_storage"
 LINUX = f"{SIDECAR}.so"
 WINDOWS = f"{SIDECAR}.dll"
 INFO = "BUILD-INFO.json"
-NRM_FILES = {"mod.json", "mod_binary.bin", "mod_syms.bin"}
+ICON = "icon.png"
+THUMBNAIL = "thumb.png"
+README = "README.md"
+REPOSITORY = "polsala/Majoras-Save-Anyware-Mod"
+NRM_FILES = {"mod.json", "mod_binary.bin", "mod_syms.bin", THUMBNAIL}
 LICENSES = {
     "LICENSE",
     "licenses/GCC-Runtime-Exception-3.1.txt",
@@ -42,7 +45,7 @@ WINDOWS_LICENSES = {
     "licenses/MinGW-w64-component-notices.txt",
     "licenses/MinGW-w64-winpthreads.txt",
 }
-DOCS = {"README.md", "CHANGELOG.md", "THIRD_PARTY_NOTICES.md", "docs/distribution.md", "docs/legal.md"}
+DOCS = {README, "CHANGELOG.md", "THIRD_PARTY_NOTICES.md", "docs/distribution.md", "docs/legal.md"}
 INPUT_HASHES = "scripts/release-inputs.sha256"
 DEPENDENCIES = "scripts/dependencies.lock"
 VENDOR = {
@@ -68,7 +71,7 @@ GUEST_HEADERS = GUEST_ABI | GUEST_SDK | {
 }
 SOURCE_FILES = LICENSES | WINDOWS_LICENSES | DOCS | VENDOR | {
     ".github/workflows/build.yml",
-    "CONTRIBUTING.md", "Makefile", "mod.ld", "mod.toml",
+    "CONTRIBUTING.md", "Makefile", "mod.ld", "mod.toml", ICON,
     "abi/mm.us.rev1.datasyms.toml", "abi/mm.us.rev1.syms.toml",
     "docs/actors.md", "docs/architecture.md", "docs/compatibility.md", "docs/release-report.md",
     "docs/snapshot-format.md", "docs/testing.md",
@@ -77,11 +80,11 @@ SOURCE_FILES = LICENSES | WINDOWS_LICENSES | DOCS | VENDOR | {
     "scripts/bootstrap.sh", "scripts/entrance_table.py", "scripts/inspect_recovery.py", "scripts/package.py",
     "scripts/reference_symbols.py", DEPENDENCIES, INPUT_HASHES,
 } | GUEST_HEADERS | GUEST_SOURCES
-BASE_ZIP = LICENSES | DOCS | {NRM, INFO, SOURCE, "docs/actors.md", "docs/compatibility.md"}
+BASE_ZIP = LICENSES | DOCS | {NRM, INFO, SOURCE, ICON, "docs/actors.md", "docs/compatibility.md"}
 ZIPS = {
     f"{PREFIX}-Linux-x64.zip": BASE_ZIP | {LINUX},
     f"{PREFIX}-Windows-x64.zip": BASE_ZIP | WINDOWS_LICENSES | {WINDOWS},
-    f"{PREFIX}-Thunderstore.zip": BASE_ZIP | WINDOWS_LICENSES | {LINUX, WINDOWS, "manifest.json", "icon.png"},
+    f"{PREFIX}-Thunderstore.zip": BASE_ZIP | WINDOWS_LICENSES | {LINUX, WINDOWS, "manifest.json"},
 }
 ARTIFACTS = set(ZIPS) | {NRM, LINUX, WINDOWS, SOURCE}
 AUDIT_FILES = ("mod.elf", "mod.map", "mod_binary.bin", "mod_syms.bin", "windows.map")
@@ -116,7 +119,11 @@ def read_source():
 
 
 def validate_source(files):
+    png_header = b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", 256, 256)
+    check(files[ICON].startswith(png_header), f"Expected a 256×256 PNG: {ICON}")
     for name, content in files.items():
+        if name == ICON:
+            continue
         check(b"\0" not in content, f"Expected a text source file: {name}")
         content.decode("utf-8")
     check(digest(files["LICENSE"]) == GPL_SHA256, "LICENSE differs from the official GNU GPL v3 text")
@@ -170,36 +177,7 @@ def read_zip(contents, expected):
         return {name: archive.read(name) for name in expected}
 
 
-def icon():
-    """Render an original checkpoint symbol with a gold clock and violet face."""
-    pixels = bytearray()
-    for y in range(256):
-        pixels.append(0)
-        for x in range(256):
-            dx, dy = x - 128, y - 128
-            radius2 = dx * dx + dy * dy
-            hand = (abs(dx) < 4 and -46 < dy < 3) or (-3 < dx < 39 and abs(dy) < 4)
-            marker = (abs(dx) < 4 and 62 < abs(dy) < 72) or (abs(dy) < 4 and 62 < abs(dx) < 72)
-            if 78**2 < radius2 < 85**2 or hand or marker:
-                color = (245, 204, 132)
-            elif radius2 <= 78**2:
-                color = (51, 35, 83)
-            else:
-                color = (26 + y // 15, 17 + y // 22, 42 + y // 9)
-            pixels.extend(color)
-
-    def chunk(tag, payload):
-        return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", zlib.crc32(tag + payload))
-
-    return (
-        b"\x89PNG\r\n\x1a\n"
-        + chunk(b"IHDR", struct.pack(">2I5B", 256, 256, 8, 2, 0, 0, 0))
-        + chunk(b"IDAT", zlib.compress(pixels, 9))
-        + chunk(b"IEND", b"")
-    )
-
-
-def validate_nrm(members):
+def validate_nrm(members, icon):
     manifest = json.loads(members["mod.json"])
     check(manifest["id"] == "polsala_save_anywhere" and manifest["game_id"] == "mm"
           and manifest["version"] == VERSION and manifest["minimum_recomp_version"] == "1.2.2",
@@ -207,6 +185,7 @@ def validate_nrm(members):
     check(manifest["native_libraries"] == {SIDECAR: ["save_anywhere_storage"]}, "Unexpected NRM native libraries")
     check(members["mod_syms.bin"].startswith(b"N64RSYMS\x01\x00\x00\x00"), "Unsupported symbol metadata")
     check(bool(members["mod_binary.bin"]), "Missing MIPS payload")
+    check(members[THUMBNAIL] == icon, "NRM thumbnail differs from the source icon")
 
 
 def validate_native(build):
@@ -325,6 +304,14 @@ def thunderstore_manifest():
     }, indent=2).encode()
 
 
+def thunderstore_readme(readme):
+    readme = readme.decode("utf-8").removeprefix('<div align="center">\n\n').replace("\n</div>\n", "", 1)
+    icon_url = f"https://raw.githubusercontent.com/{REPOSITORY}/main/{ICON}"
+    readme = readme.replace(f"]({ICON})", f"]({icon_url})")
+    return re.sub(r"\]\((docs/[^)]+|LICENSE|THIRD_PARTY_NOTICES\.md)\)",
+                  rf"](https://github.com/{REPOSITORY}/blob/main/\1)", readme).encode()
+
+
 def verify(directory):
     expected = ARTIFACTS | {"SHA256SUMS"}
     check({path.name for path in directory.iterdir()} == expected, "Unexpected or missing release artifact")
@@ -334,7 +321,7 @@ def verify(directory):
     check((directory / "SHA256SUMS").read_bytes() == ledger(artifacts), "Release checksums differ")
     files = read_source_tar(artifacts[SOURCE])
     nrm = read_zip(artifacts[NRM], NRM_FILES)
-    validate_nrm(nrm)
+    validate_nrm(nrm, files[ICON])
     first_info = None
     for name, expected_zip in ZIPS.items():
         members = read_zip(artifacts[name], expected_zip)
@@ -350,12 +337,14 @@ def verify(directory):
         check(not expected_commit or revision == expected_commit, f"Unexpected Git revision in {name}")
         check(first_info is None or first_info == members[INFO], f"Build metadata differs in {name}")
         first_info = members[INFO]
+        thunderstore = "manifest.json" in members
         for member in expected_zip & (SOURCE_FILES | ARTIFACTS):
-            check(members[member] == (files[member] if member in files else artifacts[member]),
-                  f"{member} differs in {name}")
-        if "manifest.json" in members:
-            check(members["manifest.json"] == thunderstore_manifest() and members["icon.png"] == icon(),
-                  "Unexpected Thunderstore manifest or icon")
+            expected_member = files[member] if member in files else artifacts[member]
+            if thunderstore and member == README:
+                expected_member = thunderstore_readme(expected_member)
+            check(members[member] == expected_member, f"{member} differs in {name}")
+        if thunderstore:
+            check(members["manifest.json"] == thunderstore_manifest(), "Unexpected Thunderstore manifest")
     validate_native(directory)
     print(f"Verified {VERSION} archives and source SHA-256 {digest(artifacts[SOURCE])}")
 
@@ -388,16 +377,19 @@ def package(args):
         built = work / "build"
         info["guest_headers"] = guest_headers(built)
         nrm = read_zip((built / NRM).read_bytes(), NRM_FILES)
-        validate_nrm(nrm)
+        validate_nrm(nrm, files[ICON])
         linux, windows = validate_native(built)
         content = files | {
             NRM: archived(nrm), LINUX: linux, WINDOWS: windows, SOURCE: source,
             INFO: json.dumps(info, indent=2, sort_keys=True).encode() + b"\n",
-            "manifest.json": thunderstore_manifest(), "icon.png": icon(),
+            "manifest.json": thunderstore_manifest(),
         }
         artifacts = {name: content[name] for name in ARTIFACTS - set(ZIPS)}
         for name, allowed in ZIPS.items():
-            artifacts[name] = archived({member: content[member] for member in allowed})
+            members = {member: content[member] for member in allowed}
+            if "manifest.json" in members:
+                members[README] = thunderstore_readme(members[README])
+            artifacts[name] = archived(members)
 
         with tempfile.TemporaryDirectory(prefix=".release-", dir=args.output.parent) as staged:
             candidate = Path(staged)

@@ -19,7 +19,7 @@ elf_path = "@BUILD@/mod.elf"
 mod_filename = "save_anywhere"
 func_reference_syms_file = "@SYMS@/mm.us.rev1.syms.toml"
 data_reference_syms_files = ["@SYMS@/mm.us.rev1.datasyms.toml"]
-additional_files = []
+additional_files = ["@ICON@"]
 
 [[manifest.config_options]]
 id = "shortcuts"

@@ -6,7 +6,7 @@ Save Anywhere is an unofficial fan-made mod for Majora's Mask: Recompiled, indep
 
 The Linux and Windows x86-64 ZIPs each contain the NRM, the platform's native library, documentation, applicable notices and the matching source archive. Install the NRM with the sidecar from the same package. [Manual installation](../README.md#installation)
 
-The Thunderstore format adds a manifest, an original clock icon and both native libraries. For manual installation, extract the NRM and the native library for your platform. Standalone NRM and sidecar files are build outputs for verification and downstream packaging with their notices and matching source.
+The Thunderstore format adds a manifest and includes both native libraries. The listing uses the same `icon.png` shown in the README and embedded as `thumb.png` in the NRM for Zelda64Recomp's Mods menu. For manual installation, extract the NRM and the native library for your platform. Standalone NRM and sidecar files are build outputs for verification and downstream packaging with their notices and matching source.
 
 ## Publish a release
 
