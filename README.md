@@ -1,8 +1,16 @@
+<div align="center">
+
+![An owl holding a golden floppy disk beneath the purple moon](icon.png)
+
 # Save Anywhere
 
-Save Anywhere is a free, open-source community mod for Majora's Mask: Recompiled. Create a checkpoint when real life needs your attention and pick up later without having to reach an Owl Statue. Speedrunners can also use checkpoints to practise specific sections of the game.
+**A free, open-source checkpoint mod for Majora's Mask: Recompiled**
 
-**[Download Save Anywhere from GitHub Releases](https://github.com/polsala/Majoras-Save-Anyware-Mod/releases/latest)**
+**[Download the latest release](https://github.com/polsala/Majoras-Save-Anyware-Mod/releases/latest)** · [Installation](#installation) · [Controls](#controls)
+
+</div>
+
+Create a checkpoint when real life needs your attention and pick up later without having to reach an Owl Statue. Speedrunners can also use checkpoints to practise specific sections of the game.
 
 ## Features
 

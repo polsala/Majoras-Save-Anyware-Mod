@@ -55,7 +55,10 @@ $(BUILD)/mod.elf: $(OBJECTS) mod.ld
 	$(MIPS_LD) $(OBJECTS) $(MIPS_LINK_FLAGS) -Map $(BUILD)/mod.map -o $@
 
 $(BUILD)/mod.toml: mod.toml $(ABI)/mm.us.rev1.syms.toml $(ABI)/mm.us.rev1.datasyms.toml | $(BUILD)
-	sed 's|@SYMS@|$(abspath $(ABI))|g; s|@BUILD@|$(abspath $(BUILD))|g' $< > $@
+	sed 's|@SYMS@|$(abspath $(ABI))|g; s|@BUILD@|$(abspath $(BUILD))|g; s|@ICON@|$(abspath $(BUILD)/thumb.png)|g' $< > $@
+
+$(BUILD)/thumb.png: icon.png | $(BUILD)
+	cp $< $@
 
 .PHONY: check-reference-symbols
 check-reference-symbols: $(BUILD)/mod.elf
@@ -75,7 +78,7 @@ check-reference-abi: $(BUILD)/save_anywhere.nrm
 	    $(MIPS_CC) $(MIPS_FLAGS) $(REFERENCE_INCLUDES) -c "$$src" -o "$(REFERENCE_BUILD)/$${name%.c}.o"; \
 	done
 	$(MIPS_LD) $(REFERENCE_OBJECTS) $(MIPS_LINK_FLAGS) -Map $(REFERENCE_BUILD)/mod.map -o $(REFERENCE_BUILD)/mod.elf
-	sed 's|@SYMS@|$(abspath $(ABI))|g; s|@BUILD@|$(abspath $(REFERENCE_BUILD))|g' mod.toml > $(REFERENCE_BUILD)/mod.toml
+	sed 's|@SYMS@|$(abspath $(ABI))|g; s|@BUILD@|$(abspath $(REFERENCE_BUILD))|g; s|@ICON@|$(abspath $(BUILD)/thumb.png)|g' mod.toml > $(REFERENCE_BUILD)/mod.toml
 	$(MODTOOL) $(REFERENCE_BUILD)/mod.toml $(REFERENCE_BUILD)
 	cmp $(BUILD)/mod_binary.bin $(REFERENCE_BUILD)/mod_binary.bin
 	cmp $(BUILD)/mod_syms.bin $(REFERENCE_BUILD)/mod_syms.bin
@@ -96,7 +99,7 @@ $(BUILD)/save_anywhere_game_probe.nrm $(BUILD)/save_anywhere_native_observer.nrm
 	$(MODTOOL) $(BUILD)/$*.toml $(BUILD)/$*-package
 	cp $(BUILD)/$*-package/$(@F) $@
 
-$(BUILD)/save_anywhere.nrm: $(BUILD)/mod.elf $(BUILD)/mod.toml | check-production-deps
+$(BUILD)/save_anywhere.nrm: $(BUILD)/mod.elf $(BUILD)/mod.toml $(BUILD)/thumb.png | check-production-deps
 	$(MODTOOL) $(BUILD)/mod.toml $(BUILD)
 
 $(BUILD)/save_anywhere_storage.so: native/bridge.cpp native/storage.cpp native/storage.hpp native/exports.map include/sa_format.h $(NATIVE_HEADERS)/recomp.h | $(BUILD)
