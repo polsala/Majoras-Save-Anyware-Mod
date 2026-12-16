@@ -145,7 +145,7 @@ static void required(const char* stage) {
     sprintf(detail, "Operation %u failed during %s. Check the game console for details.", restore.operation, stage);
     const bool running = restore.owner && restore.owner->state.running && flash_guard.inhibited;
     sa_ui_recovery(detail, running && !restore.retried, running);
-    sa_ui_expire();
+    sa_clear_notification();
 }
 
 static unsigned first_difference(const u8* a, const u8* b, unsigned size);
@@ -935,7 +935,7 @@ void sa_restore_after_update(PlayState* play) {
                       (s32)(p->actor.world.pos.z * 1000), gSaveContext.save.time, restore.stable_updates, rollback, s->save.time);
     }
     sa_report(rollback ? "Load failed. Previous position and progress restored and verified in play." :
-                        "Checkpoint restored. Position, progress and clock verified in play.", true);
+                        "Checkpoint restored. Position, progress and clock verified in play.", rollback);
 }
 
 void sa_restore_protect_autosave(PlayState* play) {

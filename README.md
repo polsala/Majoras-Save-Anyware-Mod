@@ -40,6 +40,12 @@ See [compatibility and restoration scope](docs/compatibility.md) for platform an
 
 The usual mod directories are `~/.config/Zelda64Recompiled/mods` on Linux and Steam Deck desktop mode and `%LOCALAPPDATA%\Zelda64Recompiled\mods` on Windows. Use the corresponding configuration directory for Flatpak or a portable installation.
 
+### Upgrading from 1.0.0
+
+Close Zelda64Recomp and replace both `save_anywhere.nrm` and the matching storage library in the same profile's `mods` directory. Keep the profile's `saves` and `mod_config` directories. Your original saves, checkpoints, checkpoint backups and saved preferences carry over. Reopen the same original file and slot to access its checkpoints.
+
+A fresh installation loads a Quick Save directly. Zelda64Recomp keeps any stored **Confirm Quick Load** value during an upgrade, including `On` saved by 1.0.0. With `On`, Quick Load opens a dedicated confirmation dialog. To load directly, open **Mods → Save Anywhere → Configure** and set **Confirm Quick Load** to **Off**.
+
 ## Controls
 
 | Default shortcut | Action |

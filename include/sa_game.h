@@ -134,6 +134,7 @@ void sa_restore_recover(PlayState* play, u32 session, bool return_to_title);
 void sa_restore_after_update(PlayState* play);
 void sa_restore_protect_autosave(PlayState* play);
 void sa_progress(const char* message);
+void sa_clear_notification(void);
 void sa_restore_destroy(GameState* state, u32 session);
 const char* sa_scene_name(s16 scene);
 
